@@ -1,106 +1,161 @@
-import React from 'react';
-import { Palette, Play } from 'lucide-react';
+import React, { useState } from 'react';
+import { Dices, Play, Sparkles, User, UserRound } from 'lucide-react';
+import type { GenderIdentity } from '../sim/types';
 import type { CampusThemeTokens } from '../theme';
 
 interface TitleScreenProps {
-  onStart: () => void;
+  onStart: (name: string, gender: GenderIdentity) => void;
   themeTokens: CampusThemeTokens;
-  onToggleTheme: () => void;
 }
+
+const SAMPLE_STUDENT_NAMES = [
+  'Sondre Solvik',
+  'Maren Eikrem',
+  'Vebjørn Lervik',
+  'Nanna Giske',
+  'Sigurd Kibsgaard',
+  'Ida Margrete Viken',
+  'Trygve Hjelset',
+  'Linnea Valderhaug',
+];
+
+const GENDER_OPTIONS: {
+  id: GenderIdentity;
+  label: string;
+  symbol: string;
+  icon: typeof User;
+}[] = [
+  { id: 'Woman', label: 'Woman', symbol: '♀', icon: UserRound },
+  { id: 'Man', label: 'Man', symbol: '♂', icon: User },
+  { id: 'Non-binary', label: 'Non-binary', symbol: '⚧', icon: Sparkles },
+];
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   onStart,
   themeTokens,
-  onToggleTheme,
 }) => {
-  return (
-    <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-6 md:p-9">
-      {/* Top-Left Cozy Game Title Plaque */}
-      <div
-        className={`pointer-events-auto max-w-sm rounded-3xl ${themeTokens.surface} ${themeTokens.border} ${themeTokens.shadow} ${themeTokens.ink} p-5 space-y-3.5`}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-3">
-            {/* Custom SVG Nordic Fjord & Rotunda Game Emblem */}
-            <svg
-              width="46"
-              height="46"
-              viewBox="0 0 46 46"
-              fill="none"
-              aria-hidden="true"
-              className="shrink-0"
-            >
-              <rect
-                x="2"
-                y="2"
-                width="42"
-                height="42"
-                rx="13"
-                fill={themeTokens.id === 'fjord' ? '#2C8E99' : '#D65C7A'}
-                stroke={themeTokens.bubbleBorder}
-                strokeWidth="1.5"
-              />
-              <path
-                d="M9 30C13 27 17 27 21 30C25 33 29 33 37 29"
-                stroke="#F5EFE4"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-              />
-              <path
-                d="M14 25V18L23 11.5L32 18V25"
-                stroke="#F5EFE4"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <circle cx="23" cy="18.5" r="3.4" fill="#E8AF48" stroke={themeTokens.bubbleBorder} strokeWidth="1.2" />
-            </svg>
-            <div>
-              <h1 className="font-display text-2xl font-bold tracking-tight leading-none">
-                NTNU Ålesund
-              </h1>
-              <p className={`text-xs font-extrabold ${themeTokens.accentSecondaryText} mt-1`}>
-                Campus Liv · Borgundfjorden
-              </p>
-            </div>
-          </div>
+  const [name, setName] = useState('');
+  const [gender, setGender] = useState<GenderIdentity | null>(null);
 
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={`Switch UI theme (current: ${themeTokens.label})`}
-            className={`flex items-center gap-1 px-2 py-1 rounded-xl text-[11px] font-extrabold ${themeTokens.surfaceAlt} ${themeTokens.border} ${themeTokens.surfaceHover} cursor-pointer shrink-0`}
-          >
-            <Palette className="w-3 h-3" />
-            <span>{themeTokens.emoji}</span>
-          </button>
+  const trimmedName = name.trim();
+  const canEnter = trimmedName.length >= 1 && gender !== null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEnter || !gender) return;
+    onStart(trimmedName.slice(0, 48), gender);
+  };
+
+  const handleRandomName = () => {
+    const pick =
+      SAMPLE_STUDENT_NAMES[Math.floor(Math.random() * SAMPLE_STUDENT_NAMES.length)];
+    setName(pick);
+  };
+
+  return (
+    <div className="fixed inset-0 z-30 pointer-events-none flex items-center justify-center p-6">
+      <form
+        onSubmit={handleSubmit}
+        className={`pointer-events-auto relative flex flex-col items-stretch gap-3.5 rounded-3xl ${themeTokens.surface} ${themeTokens.border} ${themeTokens.shadow} ${themeTokens.ink} px-7 py-6 max-w-sm w-full`}
+      >
+
+        <div className="flex flex-col items-center gap-1 pt-1 text-center">
+          <h1 className="font-display text-2xl font-bold tracking-tight leading-none">
+            NTNU Ålesund
+          </h1>
+          <p className={`text-xs font-extrabold ${themeTokens.accentSecondaryText}`}>
+            Campus Liv · Borgundfjorden
+          </p>
         </div>
 
-        <p className={`text-xs font-semibold ${themeTokens.inkMuted} leading-relaxed`}>
-          Watch students, researchers, cyclists, and 30-seat buses live out their days around
-          Ankeret, NMK, and the fjord boathouses.
+        <div className="space-y-1.5">
+          <label
+            htmlFor="title-player-name"
+            className="flex items-center justify-between text-xs font-extrabold"
+          >
+            <span>
+              Your Name <span className="text-rose-600">*</span>
+            </span>
+            <span className={`text-[10px] font-bold ${themeTokens.inkMuted}`}>New Student</span>
+          </label>
+          <div className="flex items-center gap-1.5">
+            <input
+              id="title-player-name"
+              type="text"
+              maxLength={48}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Enter your name..."
+              autoFocus
+              className={`flex-1 min-w-0 px-3 py-2 rounded-xl ${themeTokens.surfaceAlt} ${themeTokens.border} text-xs font-bold focus:outline-none focus:ring-2 focus:ring-amber-500/40`}
+            />
+            <button
+              type="button"
+              onClick={handleRandomName}
+              aria-label="Pick a random Norwegian name"
+              title="Randomize name"
+              className={`p-2 rounded-xl ${themeTokens.surfaceAlt} ${themeTokens.border} ${themeTokens.surfaceHover} cursor-pointer shrink-0`}
+            >
+              <Dices className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-extrabold">
+            <span>
+              Gender <span className="text-rose-600">*</span>
+            </span>
+            <span className={`text-[10px] font-bold ${themeTokens.inkMuted}`}>
+              {gender ? gender : 'Choose one'}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Select gender">
+            {GENDER_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const selected = gender === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setGender(opt.id)}
+                  className={`flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded-2xl text-[11px] font-extrabold transition-all cursor-pointer ${
+                    selected
+                      ? themeTokens.accentPrimary
+                      : `${themeTokens.surfaceAlt} ${themeTokens.border} ${themeTokens.surfaceHover}`
+                  }`}
+                >
+                  <span className="flex items-center gap-1">
+                    <Icon className="w-3.5 h-3.5" />
+                    <span aria-hidden="true">{opt.symbol}</span>
+                  </span>
+                  <span className="leading-none">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <p className={`text-[11px] font-semibold text-center leading-snug ${themeTokens.inkMuted}`}>
+          Start at Skogshytta cabin in the woods — check the Mirror &amp; Diary to unlock the green door to campus.
         </p>
 
-        <div className="flex items-center gap-3 pt-0.5">
-          <button
-            type="button"
-            data-start="true"
-            onClick={onStart}
-            className={`inline-flex items-center gap-2 px-5 py-2 rounded-2xl ${themeTokens.accentPrimary} ${themeTokens.shadow} text-sm font-extrabold active:translate-y-[1px] transition-all whitespace-nowrap shrink-0 cursor-pointer`}
-          >
-            <Play className="w-4 h-4 fill-current" />
-            <span>Play Campus</span>
-          </button>
-          <span className={`text-xs font-bold ${themeTokens.inkMuted}`}>Press Enter</span>
-        </div>
-      </div>
-
-      {/* Bottom Game Control Strip */}
-      <div
-        className={`self-center text-xs font-extrabold ${themeTokens.ink} ${themeTokens.surface} ${themeTokens.border} ${themeTokens.shadow} px-4 py-1.5 rounded-2xl whitespace-nowrap max-w-[92vw] truncate`}
-      >
-        Drag to Orbit · Right-Drag / Touch-Drag to Pan · Scroll to Zoom · Click Anyone or Anything · H Hide UI
-      </div>
+        <button
+          type="submit"
+          data-start="true"
+          disabled={!canEnter}
+          className={`w-full inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-2xl text-sm font-extrabold transition-all ${
+            canEnter
+              ? `${themeTokens.accentPrimary} ${themeTokens.shadow} active:translate-y-[1px] cursor-pointer`
+              : 'bg-black/10 text-black/40 border border-black/10 cursor-not-allowed'
+          }`}
+        >
+          <Play className="w-4 h-4 fill-current" />
+          <span>Enter Campus</span>
+        </button>
+      </form>
     </div>
   );
 };

@@ -518,12 +518,15 @@ export function isVehicleClearAhead(
 ): boolean {
   const cos = Math.cos(-vehAngle);
   const sin = Math.sin(-vehAngle);
+  const fwdX = Math.cos(vehAngle);
+  const fwdZ = Math.sin(vehAngle);
   const minFwd = halfLength * 0.65;
-  const maxPedFwd = halfLength + 4.4;
-  const maxVehFwd = halfLength + 8.0;
-  const laneHalfW = halfWidth + 0.9;
+  const maxPedFwd = halfLength + 3.6;
+  const maxVehFwd = halfLength + 6.4;
+  const pedLaneHalfW = halfWidth + 0.45;
+  const vehLaneHalfW = halfWidth + 0.65;
 
-  // 1. Check walking NPCs ahead
+  // 1. Check walking NPCs directly in road lane ahead
   for (let i = 0; i < npcs.length; i++) {
     const npc = npcs[i];
     if (
@@ -539,12 +542,12 @@ export function isVehicleClearAhead(
     if (Math.abs(dx) > maxPedFwd + 2 || Math.abs(dz) > maxPedFwd + 2) continue;
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
-    if (lx > minFwd && lx < maxPedFwd && Math.abs(lz) < laneHalfW) {
+    if (lx > minFwd && lx < maxPedFwd && Math.abs(lz) < pedLaneHalfW) {
       return false;
     }
   }
 
-  // 2. Check outdoor Human Players ahead
+  // 2. Check outdoor Human Players directly ahead
   for (let i = 0; i < players.length; i++) {
     const pl = players[i];
     if (
@@ -560,12 +563,12 @@ export function isVehicleClearAhead(
     if (Math.abs(dx) > maxPedFwd + 2 || Math.abs(dz) > maxPedFwd + 2) continue;
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
-    if (lx > minFwd && lx < maxPedFwd && Math.abs(lz) < laneHalfW) {
+    if (lx > minFwd && lx < maxPedFwd && Math.abs(lz) < pedLaneHalfW) {
       return false;
     }
   }
 
-  // 3. Check Bikes ahead
+  // 3. Check Bikes directly ahead
   for (let i = 0; i < bikes.length; i++) {
     const bk = bikes[i];
     const dx = bk.x - vehX;
@@ -573,12 +576,12 @@ export function isVehicleClearAhead(
     if (Math.abs(dx) > maxPedFwd + 2 || Math.abs(dz) > maxPedFwd + 2) continue;
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
-    if (lx > minFwd && lx < maxPedFwd + 1.0 && Math.abs(lz) < laneHalfW) {
+    if (lx > minFwd && lx < maxPedFwd + 0.6 && Math.abs(lz) < pedLaneHalfW + 0.15) {
       return false;
     }
   }
 
-  // 4. Check Buses ahead (account for bus half-length ~6m)
+  // 4. Check Buses ahead with heading awareness (never deadlock on opposite-lane traffic)
   for (let i = 0; i < buses.length; i++) {
     const b = buses[i];
     if (b.id === selfId) continue;
@@ -587,12 +590,29 @@ export function isVehicleClearAhead(
     if (Math.abs(dx) > maxVehFwd + 7 || Math.abs(dz) > maxVehFwd + 7) continue;
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
-    if (lx > 0.5 && lx < maxVehFwd + 5.8 && Math.abs(lz) < laneHalfW + 1.1) {
+    const dot = fwdX * Math.cos(b.angle) + fwdZ * Math.sin(b.angle);
+
+    if (dot >= 0.25) {
+      // Same direction: maintain smooth following distance
+      if (lx > 0.5 && lx < maxVehFwd + 5.2 && Math.abs(lz) < vehLaneHalfW + 0.85) {
+        return false;
+      }
+    } else if (dot > -0.35) {
+      // Crossing path: yield at close range with deterministic ID tie-breaker
+      if (
+        lx > 0.5 &&
+        lx < halfLength + 4.8 &&
+        Math.abs(lz) < vehLaneHalfW + 0.7 &&
+        selfId > b.id
+      ) {
+        return false;
+      }
+    } else if (lx > 0.5 && lx < halfLength + 3.2 && Math.abs(lz) < halfWidth + 0.45 && selfId > b.id) {
       return false;
     }
   }
 
-  // 5. Check Cars ahead (account for car half-length ~2.15m)
+  // 5. Check Cars ahead with heading awareness
   for (let i = 0; i < cars.length; i++) {
     const c = cars[i];
     if (c.id === selfId) continue;
@@ -601,7 +621,22 @@ export function isVehicleClearAhead(
     if (Math.abs(dx) > maxVehFwd + 4 || Math.abs(dz) > maxVehFwd + 4) continue;
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
-    if (lx > 0.5 && lx < maxVehFwd + 2.1 && Math.abs(lz) < laneHalfW + 0.75) {
+    const dot = fwdX * Math.cos(c.angle) + fwdZ * Math.sin(c.angle);
+
+    if (dot >= 0.25) {
+      if (lx > 0.5 && lx < maxVehFwd + 2.0 && Math.abs(lz) < vehLaneHalfW + 0.45) {
+        return false;
+      }
+    } else if (dot > -0.35) {
+      if (
+        lx > 0.5 &&
+        lx < halfLength + 3.6 &&
+        Math.abs(lz) < vehLaneHalfW + 0.4 &&
+        selfId > c.id
+      ) {
+        return false;
+      }
+    } else if (lx > 0.5 && lx < halfLength + 2.2 && Math.abs(lz) < halfWidth + 0.3 && selfId > c.id) {
       return false;
     }
   }

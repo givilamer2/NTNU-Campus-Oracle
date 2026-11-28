@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   buildCampusHitboxes,
   CAMPUS_HALF_SIZE,
+  CAMPUS_ROADS,
   findCampusPath,
   isPointOnRoad,
+  ROUNDABOUT_CENTER,
 } from './campusData';
 import {
   fjordShorelineX,
@@ -19,7 +21,11 @@ import {
   formatSimTime,
   isEntityMovable,
   MAX_OUTSIDE_WALKERS,
+  MBTI_TYPES,
+  mbtiToPersonality,
+  mergeRemotePlayers,
   moveWorldEntity,
+  personalityToMbti,
   placeBuiltItem,
   removeBuiltItem,
   serializeWorldSummary,
@@ -27,6 +33,7 @@ import {
   stepSimulation,
   syncBuiltItemsFromRemote,
   triggerCampusEvent,
+  unstickAllVehicles,
 } from './campusEngine';
 import { BUILD_CATALOG, isValidBuildSpot } from './buildCatalog';
 import { MOOD_TRANSLATIONS } from './types';
@@ -379,7 +386,17 @@ test('sparkNpcThought plants thought, overrides mood, and logs a campus story', 
   assert.equal(sim.stories.length, prevStories + 1);
 });
 
-test('Play Mode supports car drop-off arrival, parked car commandeering, vending/door interactions, chat, and NPC takeover', () => {
+import {
+  canExitSetupCabin,
+  completeCabinLooks,
+  completeCabinDiary,
+  triggerCabinDeparture,
+  toggleGodModeFlight,
+  placeGodModeItemInFront,
+  leaveMortalBody,
+} from './campusEngine';
+
+test('Play Mode supports Skogshytta cabin onboarding, car drop-off arrival, parked car commandeering, vending/door interactions, chat, and NPC takeover', () => {
   const sim = createInitialSimulation(654);
   const stats = randomizePlayerStats('Woman', 42);
   const player = spawnHumanPlayer(
@@ -393,10 +410,27 @@ test('Play Mode supports car drop-off arrival, parked car commandeering, vending
     'guest',
     false,
   );
+  // New players start inside Skogshytta woods cabin until Mirror + Diary + Green Door!
+  assert.equal(player.activity, 'inside_building');
+  assert.equal(player.activityTargetId, 'bldg_setup_cabin');
+  assert.equal(canExitSetupCabin(player), false);
+
+  completeCabinLooks(sim, player.playerId, { gender: 'Woman' });
+  assert.equal(canExitSetupCabin(player), false);
+  completeCabinDiary(sim, player.playerId, { name: 'Ingrid Test' });
+  assert.equal(canExitSetupCabin(player), true);
+
+  triggerCabinDeparture(sim, player);
   assert.equal(player.activity, 'arriving_car');
 
-  // Step through arrival car drop-off until stepping out at Ankeret Plaza
-  for (let i = 0; i < 120; i++) {
+  // Step through arrival car drop-off from woods road to Ankeret Plaza
+  for (let i = 0; i < 40; i++) {
+    stepHumanPlayers(sim, 0.1, player.playerId, { moveX: 0, moveZ: 0, sprint: false });
+  }
+  assert.equal(player.activity, 'arriving_car', 'Arrival car should still be en route at 4 seconds');
+  assert.ok(player.arrivalProgress < 0.75, 'Arrival progress should stay paced under 75% at 4 seconds');
+
+  for (let i = 0; i < 160; i++) {
     stepHumanPlayers(sim, 0.1, player.playerId, { moveX: 0, moveZ: 0, sprint: false });
     if (sim.players[0]?.activity !== 'arriving_car') break;
   }
@@ -538,7 +572,7 @@ test('Play Mode jump physics, 5-bar Sims needs refill, proximity NPC pause, and 
     'guest',
     true,
   );
-  player.needs = { hunger: 40, energy: 45, caffeine: 30, social: 40, fun: 40 };
+  player.needs = { hunger: 40, energy: 45, caffeine: 30, social: 40, fun: 40, knowledge: 70, nature: 75 };
 
   // Jump physics rises then lands cleanly back at y=0
   stepHumanPlayers(sim, 0.05, player.playerId, { moveX: 0, moveZ: 0, sprint: false, jump: true });
@@ -562,24 +596,31 @@ test('Play Mode jump physics, 5-bar Sims needs refill, proximity NPC pause, and 
   stepHumanPlayers(sim, 0.5, player.playerId, { moveX: 0, moveZ: 0, sprint: false, jump: false });
   assert.ok(player.needs.caffeine >= 65);
 
-  // Proximity NPC pause & group reply
+  // Passive proximity does NOT pause walking NPCs; explicit greeting ("Hi" / "Hei") pauses NPC & faces player
   player.activity = 'walking';
+  player.x = 64;
+  player.z = 26;
   const walkers = sim.npcs.filter((n) => n.state === 'walking');
   assert.ok(walkers.length >= 2);
   const npcA = walkers[0];
   const npcB = walkers[1];
-  npcA.x = player.x + 2.2;
+  npcA.x = player.x + 0.8;
   npcA.z = player.z;
+  npcA.pauseForPlayerTimer = 0;
   npcA.playerPauseCooldown = 0;
   npcB.x = player.x - 3.5;
   npcB.z = player.z + 1.0;
 
   stepSimulation(sim, 0.05, 1);
-  assert.ok((npcA.pauseForPlayerTimer ?? 0) > 0, 'Nearby walking NPC pauses for human player');
-  assert.equal(npcA.pauseTargetPlayerId, player.playerId);
+  assert.equal(npcA.pauseForPlayerTimer ?? 0, 0, 'Walking NPC does not pause merely from proximity');
 
+  npcA.x = player.x + 0.5;
+  npcA.z = player.z;
+  npcA.state = 'walking';
   sendPlayerChat(sim, player.playerId, 'Hey, want some coffee?');
-  assert.ok(npcA.speechEn && npcA.speechTimer > 0, 'Closest NPC replied to player chat');
+  assert.ok((npcA.pauseForPlayerTimer ?? 0) > 0, 'Closest NPC pauses when player says Hi/Hey');
+  assert.equal(npcA.pauseTargetPlayerId, player.playerId);
+  assert.ok(npcA.speechEn && npcA.speechTimer > 0, 'Closest NPC replied to player greeting');
   const contextual = generatePlayerNpcReply(npcA, player.name, 'coffee time?', 4, 600, 'sun');
   assert.ok(contextual.no.length > 0 && contextual.en.length > 0);
 });
@@ -589,5 +630,469 @@ test('Long trips >= 12m route through walkway navigation nodes', () => {
   const path = findCampusPath(-45, 55, 65, -20, hitboxes);
   assert.ok(path.length >= 3, `Expected multi-waypoint walkway route, got ${path.length} nodes`);
 });
+
+test('All citizens use valid 16-type MBTI and mbtiToPersonality round-trips cleanly', () => {
+  const sim = createInitialSimulation(2026);
+  const validSet = new Set(MBTI_TYPES);
+  for (const npc of sim.npcs) {
+    assert.ok(npc.personality.mbti && validSet.has(npc.personality.mbti), `Valid MBTI for ${npc.name}`);
+  }
+  for (const code of MBTI_TYPES) {
+    const p = mbtiToPersonality(code);
+    assert.equal(personalityToMbti(p), code, `Round-trip MBTI failed for ${code}`);
+  }
+});
+
+test('Mystic Golden Dumpling interaction sets eating_dumpling, refills needs, and signals Creator Mode unlock', () => {
+  const sim = createInitialSimulation(404);
+  const dumplingHb = sim.hitboxes.find((h) => h.kind === 'creator_dumpling');
+  assert.ok(dumplingHb, 'Expected creator_dumpling hitbox on campus ridge');
+
+  const stats = randomizePlayerStats('Non-binary', 55);
+  const player = spawnHumanPlayer(
+    sim,
+    { playerId: 'pl_dumpling', name: 'Eirik Bakke', gender: 'Non-binary', ...stats },
+    'guest',
+    true,
+  );
+  player.needs = { hunger: 30, energy: 40, caffeine: 35, social: 40, fun: 40, knowledge: 70, nature: 75 };
+  player.x = dumplingHb.interactionSpotX;
+  player.z = dumplingHb.interactionSpotZ;
+
+  const prompt = findNearestPlayerInteractable(sim, player);
+  assert.ok(prompt && prompt.kind === 'eat_dumpling');
+  const res = executePlayerInteraction(sim, player);
+  assert.equal(res.performed, true);
+  assert.equal(res.action, 'eat_dumpling');
+  assert.equal(player.activity, 'eating_dumpling');
+  assert.ok(player.needs.hunger > 70 && player.needs.fun > 70);
+});
+
+test('Traffic anti-deadlock keeps vehicles moving across 600 ticks and unstickAllVehicles clears blocks', () => {
+  const sim = createInitialSimulation(909);
+  for (let i = 0; i < 600; i++) {
+    stepSimulation(sim, 0.05, 2);
+  }
+  const movingBuses = sim.buses.filter((b) => b.speed > 0.5).length;
+  const movingCars = sim.cars.filter((c) => c.speed > 0.5).length;
+  assert.ok(movingBuses >= 2, `Expected buses flowing freely, got ${movingBuses}/${sim.buses.length}`);
+  assert.ok(movingCars >= 3, `Expected cars flowing freely, got ${movingCars}/${sim.cars.length}`);
+
+  sim.buses[0].blockedTimer = 5;
+  sim.cars[0].blockedTimer = 5;
+  unstickAllVehicles(sim);
+  assert.equal(sim.buses[0].blockedTimer, 0);
+  assert.equal(sim.cars[0].blockedTimer, 0);
+});
+
+test('Remote player positions smoothly interpolate instead of snapping in stepHumanPlayers', () => {
+  const sim = createInitialSimulation(111);
+  const stats = randomizePlayerStats('Woman', 19);
+  const local = spawnHumanPlayer(
+    sim,
+    { playerId: 'pl_local', name: 'Local', gender: 'Woman', ...stats },
+    'u1',
+    true,
+  );
+  const remote: typeof local = {
+    ...local,
+    playerId: 'pl_remote',
+    name: 'Remote',
+    ownerUid: 'u2',
+    x: 10,
+    z: 10,
+    netX: 10,
+    netZ: 10,
+    netFacing: 0,
+  };
+  mergeRemotePlayers(sim, [remote], local.playerId);
+  assert.ok(sim.players.some((p) => p.playerId === 'pl_remote'));
+
+  // Incoming WebSocket/RTDB update jumps target to x=16, z=10
+  mergeRemotePlayers(sim, [{ ...remote, x: 16, z: 10 }], local.playerId);
+  const updatedStored = sim.players.find((p) => p.playerId === 'pl_remote')!;
+  assert.equal(updatedStored.netX, 16);
+  assert.equal(updatedStored.x, 10, 'Display position stays smooth prior to interpolation step');
+
+  stepHumanPlayers(sim, 0.05, local.playerId, { moveX: 0, moveZ: 0, sprint: false });
+  assert.ok(updatedStored.x > 10.5 && updatedStored.x < 16, `Expected smooth lerp toward 16, got ${updatedStored.x}`);
+});
+
+test('Player character has NPC-parity fields, freezes all NPC AI while human-controlled, and resumes autonomous AI when released', () => {
+  const sim = createInitialSimulation(2027);
+  const stats = randomizePlayerStats('Non-binary', 33);
+  const player = spawnHumanPlayer(
+    sim,
+    { playerId: 'pl_ai_freeze', name: 'Maren Solvik', gender: 'Non-binary', ...stats },
+    'u_ai',
+    true,
+  );
+
+  // NPC-parity traits exist immediately
+  assert.ok(typeof player.needs.knowledge === 'number' && typeof player.needs.nature === 'number');
+  assert.ok(player.mood.length > 0 && player.relationshipStatus.length > 0);
+  assert.ok(player.thoughtNo.length > 0 && player.thoughtEn.length > 0);
+  assert.equal(player.isHumanControlled, true);
+  assert.equal(player.activity, 'walking');
+  assert.deepEqual(player.waypoints, []);
+
+  const startX = player.x;
+  const startZ = player.z;
+  for (let i = 0; i < 40; i++) {
+    stepHumanPlayers(sim, 0.1, player.playerId, { moveX: 0, moveZ: 0, sprint: false });
+  }
+  // Zero autonomous wandering while human is in control
+  assert.deepEqual(player.waypoints, []);
+  assert.equal(player.activity, 'walking');
+  assert.equal(player.x, startX);
+  assert.equal(player.z, startZ);
+
+  // Release control -> autonomous NPC takeover kicks in cleanly
+  setPlayerHumanControl(sim, player.playerId, false);
+  assert.equal(player.isHumanControlled, false);
+  assert.equal(player.activity, 'npc_takeover');
+
+  for (let i = 0; i < 120; i++) {
+    stepHumanPlayers(sim, 0.1, null, { moveX: 0, moveZ: 0, sprint: false });
+  }
+  const movedDist = Math.hypot(player.x - startX, player.z - startZ);
+  assert.ok(
+    movedDist > 0.4 || player.waypoints.length > 0,
+    `Expected autonomous NPC takeover movement after release, got movedDist=${movedDist.toFixed(2)}`,
+  );
+});
+
+test('Admin-gated player moveWorldEntity and deleteWorldEntity respect allowPlayers flag', () => {
+  const sim = createInitialSimulation(3030);
+  const stats = randomizePlayerStats('Man', 77);
+  const player = spawnHumanPlayer(
+    sim,
+    { playerId: 'pl_admin_mod', name: 'Kasper Dahl', gender: 'Man', ...stats },
+    'u_target',
+    true,
+  );
+  const ref = { type: 'player' as const, id: player.playerId };
+
+  // Non-admin cannot move or delete player entities
+  assert.equal(isEntityMovable(ref, sim.hitboxes, false), false);
+  assert.equal(isEntityDeletable(ref, sim.hitboxes, false), false);
+  assert.equal(moveWorldEntity(sim, ref, 25, 40, false), false);
+  assert.equal(deleteWorldEntity(sim, ref, false), false);
+
+  // Admin can move and delete player entities cleanly
+  assert.equal(isEntityMovable(ref, sim.hitboxes, true), true);
+  assert.equal(isEntityDeletable(ref, sim.hitboxes, true), true);
+  assert.equal(moveWorldEntity(sim, ref, 25, 40, true), true);
+  assert.equal(player.x, 25);
+  assert.equal(player.z, 40);
+  assert.equal(deleteWorldEntity(sim, ref, true), true);
+  assert.equal(sim.players.some((p) => p.playerId === player.playerId), false);
+});
+
+import {
+  buildInteriorCatalog,
+  floorCode,
+  getInteriorLevel,
+  localToWorld,
+  pickNpcInteriorSpot,
+  worldToLocal,
+} from './interiorCatalog';
+import {
+  applyGemmaConversation,
+  changeIndoorFloor,
+  exitIndoorBuilding,
+  filterGuestPlayersToPurge,
+  getBuildingInteriorSpec,
+  greetNpcFromPlayer,
+  isGreetingMessage,
+} from './campusEngine';
+
+test('MazeMap interiors cover all 16 enterable buildings/houses/boathouses/cabin with B1 basements and dark matte wood floors', () => {
+  const hitboxes = buildCampusHitboxes();
+  const enterable = hitboxes.filter(
+    (h) => h.kind === 'building' || h.kind === 'house' || h.kind === 'boathouse',
+  );
+  const catalog = buildInteriorCatalog(hitboxes);
+  assert.equal(enterable.length, 16, 'Expected 16 enterable buildings, houses, boathouses, and Skogshytta cabin');
+
+  const relativeLuminance = (hex: number) => {
+    const toLin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const r = toLin(((hex >> 16) & 255) / 255);
+    const g = toLin(((hex >> 8) & 255) / 255);
+    const b = toLin((hex & 255) / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const maxChannel = (hex: number) =>
+    Math.max((hex >> 16) & 255, (hex >> 8) & 255, hex & 255) / 255;
+
+  for (const hb of enterable) {
+    const spec = catalog[hb.id];
+    assert.ok(spec, `Expected MazeMap interior spec for ${hb.id}`);
+    assert.ok(spec.availableFloors.includes(-1), `${hb.id} must include B1 basement`);
+    assert.ok(spec.availableFloors.includes(0), `${hb.id} must include 1F ground floor`);
+
+    for (const fl of spec.availableFloors) {
+      const lvl = getInteriorLevel(spec, fl);
+      assert.ok(lvl.furniture.length >= 2, `Expected furnished ${floorCode(fl)} in ${hb.id}`);
+      const baseLum = relativeLuminance(lvl.floorColor);
+      assert.ok(
+        baseLum < 0.18 && maxChannel(lvl.floorColor) < 0.55,
+        `Floor ${hb.id} ${floorCode(fl)} is too bright/white (lum=${baseLum.toFixed(3)})`,
+      );
+      for (const z of lvl.zones) {
+        const zLum = relativeLuminance(z.floorColor);
+        assert.ok(
+          zLum < 0.24 && maxChannel(z.floorColor) < 0.55,
+          `Zone ${z.name} in ${hb.id} ${floorCode(fl)} is too bright (lum=${zLum.toFixed(3)})`,
+        );
+      }
+    }
+
+    // Verify local <-> world coordinate roundtrip on rotated footprints
+    const w = localToWorld(hb, 3.25, -2.5);
+    const l = worldToLocal(hb, w.x, w.z);
+    assert.ok(Math.abs(l.lx - 3.25) < 1e-6 && Math.abs(l.lz - -2.5) < 1e-6, `Roundtrip failed for ${hb.id}`);
+  }
+});
+
+test('Indoor Play Mode supports walking within wall bounds, furniture/stair interactions, B1 basement switching, and exit', () => {
+  const sim = createInitialSimulation(4040);
+  const ankeret = sim.hitboxes.find((h) => h.id === 'bldg_ankeret')!;
+  const spec = getBuildingInteriorSpec('bldg_ankeret')!;
+  assert.ok(ankeret && spec);
+
+  const stats = randomizePlayerStats('Woman', 21);
+  const player = spawnHumanPlayer(
+    sim,
+    { playerId: 'pl_indoor', name: 'Nora Solberg', gender: 'Woman', ...stats },
+    'u_indoor',
+    true,
+  );
+  player.needs = { hunger: 35, energy: 45, caffeine: 30, social: 40, fun: 40, knowledge: 40, nature: 50 };
+
+  // Walk up to Ankeret south door & enter 1F
+  player.x = ankeret.entrances![0].x;
+  player.z = ankeret.entrances![0].z;
+  const enterPrompt = findNearestPlayerInteractable(sim, player);
+  assert.ok(enterPrompt && enterPrompt.kind === 'enter_building');
+  const enterRes = executePlayerInteraction(sim, player);
+  assert.equal(enterRes.performed, true);
+  assert.equal(player.activity, 'inside_building');
+  assert.equal(player.activityTargetId, 'bldg_ankeret');
+  assert.equal(player.insideFloor ?? 0, 0);
+
+  // Walk deep north-west for 40 ticks -> stays clamped strictly within Ankeret 1F bounds
+  for (let i = 0; i < 40; i++) {
+    stepHumanPlayers(sim, 0.1, player.playerId, { moveX: -1, moveZ: -1, sprint: true });
+  }
+  const loc = worldToLocal(ankeret, player.x, player.z);
+  assert.ok(Math.abs(loc.lx) <= ankeret.halfW - 1.0, `Indoor X stayed inside wall: ${loc.lx}`);
+  assert.ok(Math.abs(loc.lz) <= ankeret.halfD - 1.0, `Indoor Z stayed inside wall: ${loc.lz}`);
+
+  // Stand next to Kantine Serving Line on 1F and interact with furniture
+  const kantine = spec.furniture.find((f) => f.id === 'ank_kantine_counter')!;
+  const spot = localToWorld(ankeret, kantine.lx, kantine.lz + kantine.halfD + 0.8);
+  player.x = spot.x;
+  player.z = spot.z;
+  const furnPrompt = findNearestPlayerInteractable(sim, player);
+  assert.ok(furnPrompt && furnPrompt.kind === 'use_furniture', `Expected furniture prompt, got ${furnPrompt?.kind}`);
+  const furnRes = executePlayerInteraction(sim, player);
+  assert.equal(furnRes.performed, true);
+  assert.equal(player.indoorAction, 'eating');
+  assert.ok(player.needs.hunger >= 70, 'Kantine furniture interaction boosted hunger');
+
+  // Switch down to B1 Basement & interact with Basement furniture
+  assert.equal(changeIndoorFloor(sim, player, -1), true);
+  assert.equal(player.insideFloor, -1);
+  for (let i = 0; i < 20; i++) {
+    stepHumanPlayers(sim, 0.1, player.playerId, { moveX: 1, moveZ: 1, sprint: false });
+  }
+  const b1Loc = worldToLocal(ankeret, player.x, player.z);
+  assert.ok(Math.abs(b1Loc.lx) <= ankeret.halfW - 1.0, 'B1 indoor X stays inside walls');
+
+  // Stair back up to 1F via B1 stair_up furniture
+  const b1Level = getInteriorLevel(spec, -1);
+  const stairUp = b1Level.furniture.find((f) => f.actionKind === 'stairs_up')!;
+  const stairSpot = localToWorld(ankeret, stairUp.lx, stairUp.lz + stairUp.halfD + 0.8);
+  player.x = stairSpot.x;
+  player.z = stairSpot.z;
+  const stairPrompt = findNearestPlayerInteractable(sim, player);
+  assert.ok(stairPrompt && stairPrompt.kind === 'use_furniture');
+  const stairRes = executePlayerInteraction(sim, player);
+  assert.equal(stairRes.performed, true);
+  assert.equal(stairRes.action, 'change_floor');
+  assert.equal(player.insideFloor, 0);
+
+  // Exit cleanly back onto campus
+  const exited = exitIndoorBuilding(sim, player);
+  assert.equal(exited, true);
+  assert.equal(player.activity, 'walking');
+  assert.equal(player.activityTargetId, null);
+  assert.equal(player.insideFloor, 0);
+  assert.equal(player.indoorAction, null);
+});
+
+test('Gemma 4 live dialogue, greeting-only stay behavior, guest-only purge, interior heights, road separation, and NPC anti-stuck checks', () => {
+  const sim = createInitialSimulation(5050);
+  const npc = sim.npcs.find((n) => n.state === 'walking')!;
+  const bystander = sim.npcs.find((n) => n.id !== npc.id && n.state === 'walking')!;
+  const ankeret = sim.hitboxes.find((h) => h.id === 'bldg_ankeret')!;
+  const catalog = buildInteriorCatalog(sim.hitboxes);
+
+  // Verify NPC interior spot helper supports basements explicitly
+  const b1Spot = pickNpcInteriorSpot(ankeret, catalog['bldg_ankeret'], 4, -1);
+  assert.equal(b1Spot.floor, -1);
+  assert.equal(b1Spot.code, 'B1');
+
+  // Verify interior levels scale with exterior building height (Lanternen 5F, NMK North 4F, Ankeret 3F, Cottages 1F)
+  assert.deepEqual(catalog['bldg_lanternen_tower'].availableFloors, [-1, 0, 1, 2, 3, 4]);
+  assert.deepEqual(catalog['bldg_nmk_north'].availableFloors, [-1, 0, 1, 2, 3]);
+  assert.deepEqual(catalog['bldg_ankeret'].availableFloors, [-1, 0, 1, 2]);
+  assert.deepEqual(catalog['house_cottage_west'].availableFloors, [-1, 0]);
+  assert.deepEqual(catalog['house_cottage_east'].availableFloors, [-1, 0]);
+
+  // Verify Say Hi action pauses target NPC & greeting detection matches Hi/Hei/Hello
+  assert.equal(isGreetingMessage('Hi there!'), true);
+  assert.equal(isGreetingMessage('Hei!'), true);
+  assert.equal(isGreetingMessage('Nice weather today'), false);
+  const greeted = greetNpcFromPlayer(
+    sim,
+    npc.id,
+    { playerId: 'pl_greeter', x: npc.x + 2, z: npc.z },
+    'Astrid Solberg',
+  );
+  assert.equal(greeted, true);
+  assert.ok((npc.pauseForPlayerTimer ?? 0) >= 9.0);
+  assert.equal(npc.pauseTargetPlayerId, 'pl_greeter');
+
+  // Verify Gemma 4 dialogue response + bystander chime-in
+  const talked = applyGemmaConversation(
+    sim,
+    npc.id,
+    'Astrid Solberg',
+    {
+      replyNo: 'Hei Astrid! Bli med ned til B1 snart.',
+      replyEn: 'Hi Astrid! Come join us down in B1 soon.',
+      speakerMood: 'Lykkelig',
+      memoryNote: 'Chatted warmly with Astrid Solberg',
+      chimeInNo: 'Jeg tar med gitaren også!',
+      chimeInEn: 'I am bringing the guitar too!',
+      deltaAffinity: 8,
+    },
+    bystander.id,
+  );
+  assert.equal(talked, true);
+  assert.equal(npc.speechNo, 'Hei Astrid! Bli med ned til B1 snart.');
+  assert.equal(bystander.speechNo, 'Jeg tar med gitaren også!');
+  assert.ok(npc.recentChatLog[0]?.no.includes('B1'));
+
+  // Verify guest-only purge preserves signed-in user accounts
+  const purgeTargets = filterGuestPlayersToPurge(
+    [
+      { playerId: 'pl_guest_1', ownerUid: 'guest', updatedMs: 1 },
+      { playerId: 'pl_guest_empty', ownerUid: '', updatedMs: 2 },
+      { playerId: 'pl_user_real', ownerUid: 'uid_signed_in_123', updatedMs: 3 },
+      { playerId: 'pl_local_user', ownerUid: 'guest', updatedMs: 4 },
+    ],
+    'pl_local_user',
+  );
+  assert.deepEqual(
+    purgeTargets.map((p) => p.playerId).sort(),
+    ['pl_guest_1', 'pl_guest_empty'],
+  );
+
+  // Verify road endpoints sit cleanly outside the roundabout ring so roads do not overlap roundabout
+  for (const road of CAMPUS_ROADS) {
+    for (const pt of road.points) {
+      const dist = Math.hypot(pt.x - ROUNDABOUT_CENTER.x, pt.z - ROUNDABOUT_CENTER.z);
+      assert.ok(
+        dist >= ROUNDABOUT_CENTER.outerRadius - 0.1,
+        `Road ${road.id} vertex (${pt.x}, ${pt.z}) overlaps roundabout (dist=${dist.toFixed(2)})`,
+      );
+    }
+  }
+
+  // Verify walking NPCs make real path progress without getting permanently stuck across 400 ticks
+  const simWalk = createInitialSimulation(6060);
+  const initialWalkers = simWalk.npcs
+    .filter((n) => n.state === 'walking')
+    .slice(0, 8)
+    .map((n) => ({ id: n.id, x: n.x, z: n.z }));
+  for (let i = 0; i < 400; i++) {
+    stepSimulation(simWalk, 0.05, 1);
+  }
+  let movedCount = 0;
+  for (const snap of initialWalkers) {
+    const after = simWalk.npcs.find((n) => n.id === snap.id)!;
+    if (Math.hypot(after.x - snap.x, after.z - snap.z) > 1.0) {
+      movedCount++;
+    }
+  }
+  assert.ok(movedCount >= 5, `Expected walking NPCs to travel smoothly, only ${movedCount}/8 moved`);
+});
+
+test('Sprint jump clears higher apex than walk jump, and Golden Dumpling unlocks God Mode flight, hand-building, and leaveMortalBody', () => {
+  const sim = createInitialSimulation(8080);
+  const stats = randomizePlayerStats('Non-binary', 14);
+  const player = spawnHumanPlayer(
+    sim,
+    { playerId: 'pl_god', name: 'Odin Viken', gender: 'Non-binary', ...stats },
+    'u_god',
+    true,
+  );
+
+  // Compare walk jump vs sprint jump peak
+  stepHumanPlayers(sim, 0.05, player.playerId, { moveX: 0, moveZ: 0, sprint: false, jump: true });
+  let walkMax = player.jumpY;
+  for (let i = 0; i < 30; i++) {
+    stepHumanPlayers(sim, 0.05, player.playerId, { moveX: 0, moveZ: 0, sprint: false, jump: false });
+    walkMax = Math.max(walkMax, player.jumpY);
+  }
+  assert.equal(player.jumpY, 0);
+
+  stepHumanPlayers(sim, 0.05, player.playerId, { moveX: 0, moveZ: 1, sprint: true, jump: true });
+  let sprintMax = player.jumpY;
+  for (let i = 0; i < 40; i++) {
+    stepHumanPlayers(sim, 0.05, player.playerId, { moveX: 0, moveZ: 1, sprint: true, jump: false });
+    sprintMax = Math.max(sprintMax, player.jumpY);
+  }
+  assert.ok(sprintMax > walkMax * 1.4, `Expected sprint jump (${sprintMax.toFixed(2)}) > walk jump (${walkMax.toFixed(2)})`);
+
+  // Eat Mystic Golden Dumpling -> unlocks God Mode
+  const dumplingHb = sim.hitboxes.find((h) => h.kind === 'creator_dumpling')!;
+  player.x = dumplingHb.interactionSpotX;
+  player.z = dumplingHb.interactionSpotZ;
+  player.activity = 'walking';
+  const res = executePlayerInteraction(sim, player);
+  assert.equal(res.performed, true);
+  assert.equal(player.godModeUnlocked, true);
+  assert.equal(player.godModeActive, true);
+
+  // Flight ascends, hovers, and descends cleanly
+  assert.equal(toggleGodModeFlight(player), true);
+  for (let i = 0; i < 10; i++) {
+    stepHumanPlayers(sim, 0.1, player.playerId, { moveX: 0, moveZ: 0, sprint: false, jump: true });
+  }
+  const cruiseHeight = player.jumpY;
+  assert.ok(cruiseHeight > 5.0, `Expected high aerial flight altitude, got ${cruiseHeight.toFixed(2)}`);
+
+  // Hand-place built item in front
+  const prevBuilt = sim.builtItems.length;
+  const placed = placeGodModeItemInFront(sim, player, 'bench', player.name);
+  assert.ok(placed && sim.builtItems.length === prevBuilt + 1);
+  assert.ok((player.placeSwingTimer ?? 0) > 0);
+
+  // Leave mortal body -> releases God Mode & sets autonomous NPC takeover
+  leaveMortalBody(sim, player.playerId);
+  assert.equal(player.godModeActive, false);
+  assert.equal(player.isFlying, false);
+  assert.equal(player.isHumanControlled, false);
+  assert.equal(player.activity, 'npc_takeover');
+});
+
+
+
+
+
 
 

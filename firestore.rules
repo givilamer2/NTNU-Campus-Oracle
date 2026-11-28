@@ -22,6 +22,28 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isRootAdmin() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'givilamer2@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isRootAdmin()
+        || (
+          isSignedIn()
+          && exists(/databases/$(database)/documents/campus_roles/$(request.auth.uid))
+          && get(/databases/$(database)/documents/campus_roles/$(request.auth.uid)).data.role == 'admin'
+        );
+    }
+
+    function isBanned() {
+      return isSignedIn()
+        && !isRootAdmin()
+        && exists(/databases/$(database)/documents/campus_bans/$(request.auth.uid));
+    }
+
     function isValidActorUid(uid) {
       return uid is string && uid.size() >= 1 && uid.size() <= 128 && (
         (isSignedIn() && uid == request.auth.uid) ||
@@ -160,19 +182,19 @@ service cloud.firestore {
       return act is string && act.size() <= 32 && act in [
         'arriving_car', 'walking', 'driving_car', 'riding_bus', 'riding_bike',
         'sitting', 'using_vending', 'drinking_coffee', 'playing_ping_pong',
-        'inside_building', 'npc_takeover'
+        'eating_dumpling', 'inside_building', 'npc_takeover'
       ];
     }
 
     function isValidPlayerProfile(data) {
       return data.playerId is string && data.playerId.size() <= 80
         && data.isPublic == true
-        && isValidActorUid(data.ownerUid)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.isHumanControlled is bool
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 48
         && data.gender in ['Woman', 'Man', 'Non-binary']
         && data.age is number && data.age >= 18 && data.age <= 99
-        && data.birthday is string && data.birthday.size() <= 32
+        && data.birthday is string
         && data.orientation in ['Straight', 'Bisexual', 'Gay', 'Lesbian', 'Pansexual', 'Asexual']
         && data.role is string && data.role.size() <= 60
         && data.roleNo is string && data.roleNo.size() <= 60
@@ -181,29 +203,29 @@ service cloud.firestore {
     }
 
     function isValidPlayerAppearance(data) {
-      return data.jacketColor is string && data.jacketColor.size() <= 16
-        && data.pantsColor is string && data.pantsColor.size() <= 16
-        && data.hairColor is string && data.hairColor.size() <= 16
-        && data.skinColor is string && data.skinColor.size() <= 16
-        && data.accentColor is string && data.accentColor.size() <= 16
+      return data.jacketColor is string
+        && data.pantsColor is string
+        && data.hairColor is string
+        && data.skinColor is string
+        && data.accentColor is string
         && data.fashionStyle in ['nordic_chic', 'sporty', 'cozy_knit', 'streetwear', 'arts_alt', 'classic_blazer']
         && data.hairStyle in ['short', 'bob', 'long', 'ponytail', 'curly', 'beanie']
         && data.hasBackpack is bool
         && data.hasBeanie is bool
         && data.hasScarf is bool
         && data.hasSkirt is bool
-        && data.heightScale is number && data.heightScale >= 0.8 && data.heightScale <= 1.25;
+        && data.heightScale is number;
     }
 
     function isValidPlayerMotion(data) {
-      return data.extraversion is number && data.extraversion >= 0 && data.extraversion <= 1
-        && data.conscientiousness is number && data.conscientiousness >= 0 && data.conscientiousness <= 1
-        && data.curiosity is number && data.curiosity >= 0 && data.curiosity <= 1
-        && data.spontaneity is number && data.spontaneity >= 0 && data.spontaneity <= 1
-        && data.dramaProneness is number && data.dramaProneness >= 0 && data.dramaProneness <= 1
+      return data.extraversion is number
+        && data.conscientiousness is number
+        && data.curiosity is number
+        && data.spontaneity is number
+        && data.dramaProneness is number
         && data.x is number && data.x >= -130 && data.x <= 130
         && data.z is number && data.z >= -130 && data.z <= 130
-        && data.facing is number && data.facing >= -7 && data.facing <= 7
+        && data.facing is number
         && isValidPlayerActivity(data.activity)
         && data.activityTargetId is string && data.activityTargetId.size() <= 80
         && data.chatMessage is string && data.chatMessage.size() <= 160
@@ -216,42 +238,54 @@ service cloud.firestore {
     function isValidPlayerOptional(data) {
       return (!('activeSessionId' in data) || (data.activeSessionId is string && data.activeSessionId.size() <= 64))
         && (!('outfitId' in data) || (data.outfitId is string && data.outfitId.size() <= 48))
-        && (!('hunger' in data) || (data.hunger is number && data.hunger >= 0 && data.hunger <= 100))
-        && (!('energy' in data) || (data.energy is number && data.energy >= 0 && data.energy <= 100))
-        && (!('caffeine' in data) || (data.caffeine is number && data.caffeine >= 0 && data.caffeine <= 100))
-        && (!('social' in data) || (data.social is number && data.social >= 0 && data.social <= 100))
-        && (!('fun' in data) || (data.fun is number && data.fun >= 0 && data.fun <= 100));
+        && (!('mbti' in data) || (data.mbti is string && data.mbti.size() == 4))
+        && (!('hunger' in data) || data.hunger is number)
+        && (!('energy' in data) || data.energy is number)
+        && (!('caffeine' in data) || data.caffeine is number)
+        && (!('social' in data) || data.social is number)
+        && (!('fun' in data) || data.fun is number)
+        && (!('knowledge' in data) || data.knowledge is number)
+        && (!('nature' in data) || data.nature is number)
+        && (!('hasConfiguredLooks' in data) || data.hasConfiguredLooks is bool)
+        && (!('hasConfiguredDiary' in data) || data.hasConfiguredDiary is bool)
+        && (!('godModeUnlocked' in data) || data.godModeUnlocked is bool)
+        && (!('godModeActive' in data) || data.godModeActive is bool);
+    }
+
+    function isValidPlayerSocialOptional(data) {
+      return (!('mood' in data) || data.mood is string)
+        && (!('relationshipStatus' in data) || data.relationshipStatus is string)
+        && (!('partnerId' in data) || data.partnerId is string)
+        && (!('partnerName' in data) || data.partnerName is string)
+        && (!('thoughtNo' in data) || data.thoughtNo is string)
+        && (!('thoughtEn' in data) || data.thoughtEn is string)
+        && (!('speechNo' in data) || data.speechNo is string)
+        && (!('speechEn' in data) || data.speechEn is string)
+        && (!('kickedAtMs' in data) || data.kickedAtMs is number);
     }
 
     function isValidCampusPlayer(data) {
-      return data.keys().hasAll([
+      return data.keys().hasOnly([
           'playerId', 'isPublic', 'ownerUid', 'isHumanControlled',
           'name', 'gender', 'age', 'birthday', 'orientation',
           'role', 'roleNo', 'lifeGoalEn', 'lifeGoalNo',
           'jacketColor', 'pantsColor', 'hairColor', 'skinColor', 'accentColor',
           'fashionStyle', 'hairStyle', 'hasBackpack', 'hasBeanie', 'hasScarf', 'hasSkirt',
           'heightScale', 'extraversion', 'conscientiousness', 'curiosity',
-          'spontaneity', 'dramaProneness', 'x', 'z', 'facing',
-          'activity', 'activityTargetId', 'chatMessage', 'chatSentAtMs',
-          'arrivalProgress', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'playerId', 'isPublic', 'ownerUid', 'isHumanControlled',
-          'name', 'gender', 'age', 'birthday', 'orientation',
-          'role', 'roleNo', 'lifeGoalEn', 'lifeGoalNo',
-          'jacketColor', 'pantsColor', 'hairColor', 'skinColor', 'accentColor',
-          'fashionStyle', 'hairStyle', 'hasBackpack', 'hasBeanie', 'hasScarf', 'hasSkirt',
-          'heightScale', 'extraversion', 'conscientiousness', 'curiosity',
-          'spontaneity', 'dramaProneness', 'x', 'z', 'facing',
+          'spontaneity', 'dramaProneness', 'mbti', 'x', 'z', 'facing',
           'activity', 'activityTargetId', 'chatMessage', 'chatSentAtMs',
           'arrivalProgress', 'activeSessionId', 'outfitId',
-          'hunger', 'energy', 'caffeine', 'social', 'fun',
+          'hunger', 'energy', 'caffeine', 'social', 'fun', 'knowledge', 'nature',
+          'mood', 'relationshipStatus', 'partnerId', 'partnerName',
+          'thoughtNo', 'thoughtEn', 'speechNo', 'speechEn', 'kickedAtMs',
+          'hasConfiguredLooks', 'hasConfiguredDiary', 'godModeUnlocked', 'godModeActive',
           'createdAt', 'updatedAt'
         ])
         && isValidPlayerProfile(data)
         && isValidPlayerAppearance(data)
         && isValidPlayerMotion(data)
-        && isValidPlayerOptional(data);
+        && isValidPlayerOptional(data)
+        && isValidPlayerSocialOptional(data);
     }
 
     function isValidCampusChat(data) {
@@ -335,7 +369,8 @@ service cloud.firestore {
         && isValidCampusWorld(incoming())
         && incoming().worldId == worldId
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && !isBanned();
 
       allow update: if isValidId(worldId)
         && isValidCampusWorld(incoming())
@@ -346,9 +381,10 @@ service cloud.firestore {
           'simMinuteOfDay', 'dayCount', 'timeScale', 'weather', 'activeEvent',
           'populationCount', 'busOccupancyTotal', 'hostUid', 'hostName',
           'leaderId', 'npcSummary', 'updatedAt'
-        ]);
+        ])
+        && !isBanned();
 
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
     // Public collaborative 3D built items (synced regardless of login)
@@ -359,7 +395,8 @@ service cloud.firestore {
       allow create: if isValidId(buildId)
         && isValidCampusBuild(incoming())
         && incoming().buildId == buildId
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && !isBanned();
 
       allow update: if isValidId(buildId)
         && isValidCampusBuild(incoming())
@@ -368,10 +405,10 @@ service cloud.firestore {
         && incoming().builderUid == existing().builderUid
         && incoming().builderName == existing().builderName
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['worldX', 'worldZ', 'rotation']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['worldX', 'worldZ', 'rotation'])
+        && !isBanned();
 
-      allow delete: if isValidId(buildId)
-        && existing().isPublic == true;
+      allow delete: if isAdmin() || (!isBanned() && isValidId(buildId) && existing().isPublic == true);
     }
 
     // Public emergent campus stories feed (synced regardless of login)
@@ -382,13 +419,13 @@ service cloud.firestore {
       allow create: if isValidId(storyId)
         && isValidCampusStory(incoming())
         && incoming().storyId == storyId
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && !isBanned();
 
       allow update: if false;
 
-      allow delete: if isSignedIn()
-        && isValidId(storyId)
-        && existing().authorUid == request.auth.uid;
+      allow delete: if isAdmin()
+        || (!isBanned() && isSignedIn() && isValidId(storyId) && existing().authorUid == request.auth.uid);
     }
 
     // Public landmark notes (synced regardless of login)
@@ -399,49 +436,52 @@ service cloud.firestore {
       allow create: if isValidId(noteId)
         && isValidCampusNote(incoming())
         && incoming().noteId == noteId
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && !isBanned();
 
       allow update: if false;
 
-      allow delete: if isSignedIn()
-        && isValidId(noteId)
-        && existing().authorUid == request.auth.uid;
+      allow delete: if isAdmin()
+        || (!isBanned() && isSignedIn() && isValidId(noteId) && existing().authorUid == request.auth.uid);
     }
 
-    // Public Play Mode avatars (guests and signed-in players)
+    // Public Play Mode avatars (guests, signed-in players, and verified admin control)
     match /campus_players/{playerId} {
       allow get: if isValidId(playerId) && (resource == null || resource.data.isPublic == true);
       allow list: if resource.data.isPublic == true;
 
       allow create: if isValidId(playerId)
+        && isValidActorUid(incoming().ownerUid)
         && isValidCampusPlayer(incoming())
         && incoming().playerId == playerId
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && !isBanned();
 
       allow update: if isValidId(playerId)
+        && (
+          (!isSignedIn() && existing().ownerUid == 'guest') ||
+          isAdmin() ||
+          (!isBanned() && isSignedIn() && existing().ownerUid == request.auth.uid)
+        )
         && isValidCampusPlayer(incoming())
         && incoming().playerId == existing().playerId
         && incoming().isPublic == existing().isPublic
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          (isSignedIn() && existing().ownerUid == request.auth.uid) ||
-          (!isSignedIn() && existing().ownerUid == 'guest')
-        )
-        && !incoming().diff(existing()).affectedKeys().hasAny([
-          'playerId', 'isPublic', 'ownerUid', 'createdAt'
-        ]);
+        && incoming().updatedAt == request.time;
 
       allow delete: if isValidId(playerId)
         && (
-          (isSignedIn() && existing().ownerUid == request.auth.uid) ||
-          (!isSignedIn() && existing().ownerUid == 'guest')
+          isAdmin() ||
+          (!isBanned() && (
+            (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+            (!isSignedIn() && existing().ownerUid == 'guest')
+          ))
         );
     }
 
-    // Public Play Mode live human chat bubbles & short voice clips (synced across all players)
+    // Public Play Mode & Creator Mode live human chat bubbles & short voice clips
     match /campus_chats/{chatId} {
       allow get: if isValidId(chatId) && resource.data.isPublic == true;
       allow list: if resource.data.isPublic == true;
@@ -449,13 +489,13 @@ service cloud.firestore {
       allow create: if isValidId(chatId)
         && isValidCampusChat(incoming())
         && incoming().chatId == chatId
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && !isBanned();
 
       allow update: if false;
 
-      allow delete: if isSignedIn()
-        && isValidId(chatId)
-        && existing().authorUid == request.auth.uid;
+      allow delete: if isAdmin()
+        || (!isBanned() && isSignedIn() && isValidId(chatId) && existing().authorUid == request.auth.uid);
     }
 
     // Signed-in Play Mode Friendships (only visible to the two users)
@@ -524,6 +564,113 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(messageId)
         && (existing().recipientUid == request.auth.uid || existing().senderUid == request.auth.uid);
+    }
+
+    // Non-enumerable exact-match username lookup for username/password login & recovery
+    function isValidCampusUsername(data) {
+      return data.keys().hasAll(['username', 'email', 'ownerUid', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['username', 'email', 'ownerUid', 'displayName', 'createdAt'])
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 32
+        && data.username.matches('^[a-z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48
+        && data.createdAt is timestamp;
+    }
+
+    match /campus_usernames/{username} {
+      allow get: if isValidId(username) && username.size() >= 3 && username.size() <= 32;
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && !request.auth.token.firebase.sign_in_provider.matches('anonymous')
+        && isValidId(username)
+        && isValidCampusUsername(incoming())
+        && incoming().username == username
+        && incoming().createdAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(username)
+        && isValidCampusUsername(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().username == existing().username
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt;
+
+      allow delete: if isAdmin()
+        || (isSignedIn() && isValidId(username) && existing().ownerUid == request.auth.uid);
+    }
+
+    function isValidCampusRole(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'grantedBy', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'grantedBy', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 160
+        && data.role == 'admin'
+        && data.grantedBy is string && data.grantedBy.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    // Delegated admin grants managed by root & promoted admins
+    match /campus_roles/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || (isSignedIn() && request.auth.uid == uid));
+      allow list: if isAdmin();
+
+      allow create, update: if isValidId(uid)
+        && isValidCampusRole(incoming())
+        && incoming().uid == uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    function isValidCampusBan(data) {
+      return data.keys().hasAll(['uid', 'email', 'reason', 'bannedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'reason', 'bannedBy', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 160
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160
+        && data.bannedBy is string && data.bannedBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    // Moderation account bans
+    match /campus_bans/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || (isSignedIn() && request.auth.uid == uid));
+      allow list: if isAdmin();
+
+      allow create, update: if isValidId(uid)
+        && isValidCampusBan(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    function isValidCampusKick(data) {
+      return data.keys().hasAll(['playerId', 'kickedBy', 'reason', 'kickedAtMs', 'kickedAt'])
+        && data.keys().hasOnly(['playerId', 'kickedBy', 'reason', 'kickedAtMs', 'kickedAt'])
+        && isValidId(data.playerId) && data.playerId.size() <= 80
+        && data.kickedBy is string && data.kickedBy.size() <= 160
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160
+        && data.kickedAtMs is number && data.kickedAtMs >= 0
+        && data.kickedAt is timestamp;
+    }
+
+    // Live player kick signals (clients ignore stale signals older than session start)
+    match /campus_kicks/{playerId} {
+      allow get: if isValidId(playerId);
+      allow list: if isAdmin();
+
+      allow create, update: if isValidId(playerId)
+        && isValidCampusKick(incoming())
+        && incoming().playerId == playerId
+        && incoming().kickedAt == request.time
+        && isAdmin();
+
+      allow delete: if isValidId(playerId) && isAdmin();
     }
   }
 }

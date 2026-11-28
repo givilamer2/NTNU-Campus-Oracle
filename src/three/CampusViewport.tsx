@@ -16,13 +16,16 @@ import {
 } from '../sim/buildCatalog';
 import { fjordShorelineX } from '../sim/collision';
 import {
+  canExitSetupCabin,
   deletedEntityCheck,
+  getBuildingInteriorSpec,
   isEntityMovable,
   moveWorldEntity,
   stepHumanPlayers,
   stepSimulation,
   type PlayerControlInput,
 } from '../sim/campusEngine';
+import { FLOOR_HEIGHT_M } from '../sim/interiorCatalog';
 import {
   MOOD_TRANSLATIONS,
   type BuiltItemType,
@@ -33,6 +36,7 @@ import {
 import {
   buildAnkeretRotundaBuilding,
   buildBicycleModel,
+  buildCreatorDumplingModel,
   buildEntrancePortico,
   buildFullScaleBusModel,
   buildModernAcademicWing,
@@ -43,11 +47,13 @@ import {
   buildSingleParkedCarMesh,
   buildSingleTreeMesh,
   buildStreetDetailsGroup,
+  buildTimberCabinModel,
   buildVendingMachineModel,
   buildWardrobeTentModel,
   type NpcRig,
 } from './architectureModels';
 import { createCampusTextures } from './proceduralTextures';
+import { buildBuildingInteriorGroup, type BuiltInteriorVisual } from './interiorModels';
 import type { CampusThemeTokens } from '../theme';
 
 interface CampusViewportProps {
@@ -62,6 +68,8 @@ interface CampusViewportProps {
   playerInputRef: React.MutableRefObject<PlayerControlInput>;
   themeTokens: CampusThemeTokens;
   cameraJumpTarget: { x: number; z: number; nonce: number } | null;
+  peekBuildingId?: string | null;
+  peekFloor?: number;
   buildTool: BuiltItemType | null;
   demolishMode: boolean;
   moveMode: boolean;
@@ -72,6 +80,10 @@ interface CampusViewportProps {
   onSelectEntity: (ref: SelectedEntityRef) => void;
   onHudTick: () => void;
   onPlayerSyncTick?: () => void;
+  modalOpen?: boolean;
+  isAdmin?: boolean;
+  pointerCaptureWanted?: boolean;
+  onPointerLockChange?: (locked: boolean) => void;
 }
 
 const MAX_THOUGHT_SPEECH_BUBBLES = 6;
@@ -98,6 +110,8 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
   playerInputRef,
   themeTokens,
   cameraJumpTarget,
+  peekBuildingId = null,
+  peekFloor = 0,
   buildTool,
   demolishMode,
   moveMode,
@@ -108,8 +122,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
   onSelectEntity,
   onHudTick,
   onPlayerSyncTick,
+  modalOpen = false,
+  isAdmin = false,
+  pointerCaptureWanted = true,
+  onPointerLockChange,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const canvasElRef = useRef<HTMLCanvasElement | null>(null);
   const bubbleDomRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const playerDomRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
@@ -121,17 +140,23 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
   const firstPersonRef = useRef(firstPersonMode);
   const playModeActiveRef = useRef(playModeActive);
   const localPlayerIdRef = useRef<string | null>(localPlayerId);
+  const peekBuildingIdRef = useRef<string | null>(peekBuildingId);
+  const peekFloorRef = useRef<number>(peekFloor);
   const themeTokensRef = useRef(themeTokens);
   const buildToolRef = useRef<BuiltItemType | null>(buildTool);
   const demolishModeRef = useRef(demolishMode);
   const moveModeRef = useRef(moveMode);
   const buildRotationRef = useRef(buildRotation);
+  const modalOpenRef = useRef(modalOpen);
+  const isAdminRef = useRef(isAdmin);
+  const pointerCaptureWantedRef = useRef(pointerCaptureWanted);
   const onPlaceBuildItemRef = useRef(onPlaceBuildItem);
   const onRemoveBuildItemRef = useRef(onRemoveBuildItem);
   const onMoveEntityRef = useRef(onMoveEntity);
   const onSelectRef = useRef(onSelectEntity);
   const onHudTickRef = useRef(onHudTick);
   const onPlayerSyncTickRef = useRef(onPlayerSyncTick);
+  const onPointerLockChangeRef = useRef(onPointerLockChange);
 
   const cameraGoalPosRef = useRef<THREE.Vector3 | null>(null);
   const cameraGoalTargetRef = useRef<THREE.Vector3 | null>(null);
@@ -139,6 +164,10 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
+
+  useEffect(() => {
+    isAdminRef.current = isAdmin;
+  }, [isAdmin]);
 
   useEffect(() => {
     firstPersonRef.current = firstPersonMode;
@@ -151,6 +180,14 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
   useEffect(() => {
     localPlayerIdRef.current = localPlayerId;
   }, [localPlayerId]);
+
+  useEffect(() => {
+    peekBuildingIdRef.current = peekBuildingId ?? null;
+  }, [peekBuildingId]);
+
+  useEffect(() => {
+    peekFloorRef.current = peekFloor ?? 0;
+  }, [peekFloor]);
 
   useEffect(() => {
     themeTokensRef.current = themeTokens;
@@ -208,6 +245,49 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     onPlayerSyncTickRef.current = onPlayerSyncTick;
   }, [onPlayerSyncTick]);
 
+  useEffect(() => {
+    modalOpenRef.current = modalOpen;
+    if (modalOpen && document.pointerLockElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // ignore
+      }
+    }
+  }, [modalOpen]);
+
+  useEffect(() => {
+    onPointerLockChangeRef.current = onPointerLockChange;
+  }, [onPointerLockChange]);
+
+  useEffect(() => {
+    pointerCaptureWantedRef.current = pointerCaptureWanted;
+    if ((!pointerCaptureWanted || !playModeActive || !isPlaying) && document.pointerLockElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (
+      pointerCaptureWanted &&
+      playModeActive &&
+      isPlaying &&
+      !modalOpen &&
+      canvasElRef.current &&
+      document.pointerLockElement !== canvasElRef.current &&
+      canvasElRef.current.requestPointerLock
+    ) {
+      try {
+        const res = canvasElRef.current.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {
+        // ignore user-gesture restrictions
+      }
+    }
+  }, [pointerCaptureWanted, playModeActive, isPlaying, modalOpen]);
+
   // Jump camera to a story/entity coordinate
   useEffect(() => {
     if (!cameraJumpTarget) return;
@@ -241,7 +321,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 0.96;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.shadowMap.autoUpdate = false;
@@ -281,20 +361,20 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         fogHex: 0xbde7fa,
         fogDensity: 0.00055,
         sunColor: 0xfff1d6,
-        sunIntensity: 2.02,
+        sunIntensity: 1.78,
         sunPos: [110, 145, 75],
         hemiSky: 0x9fd8ff,
         hemiGround: 0x455a36,
-        hemiIntensity: 0.92,
+        hemiIntensity: 0.86,
         rimColor: 0x8bb6e8,
-        rimIntensity: 0.48,
+        rimIntensity: 0.44,
         cloudColor: 0xffffff,
         cloudEmissive: 0xdbeafe,
         showSun: true,
         showMoon: false,
         sunVisPos: [185, 22, -75],
         sunDiscHex: 0xffd24c,
-        exposure: 1.08,
+        exposure: 0.96,
       },
       breeze: {
         skyTop: '#22a6df',
@@ -303,20 +383,20 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         fogHex: 0xbef0f9,
         fogDensity: 0.00058,
         sunColor: 0xfff6e5,
-        sunIntensity: 1.9,
+        sunIntensity: 1.72,
         sunPos: [110, 140, 75],
         hemiSky: 0xbae6fd,
         hemiGround: 0x435638,
-        hemiIntensity: 0.9,
+        hemiIntensity: 0.86,
         rimColor: 0x7dd3fc,
-        rimIntensity: 0.5,
+        rimIntensity: 0.46,
         cloudColor: 0xf7feff,
         cloudEmissive: 0xe0f2fe,
         showSun: true,
         showMoon: false,
         sunVisPos: [180, 26, -78],
         sunDiscHex: 0xffe478,
-        exposure: 1.08,
+        exposure: 0.96,
       },
       overcast: {
         skyTop: '#768ca3',
@@ -451,6 +531,11 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     controls.minPolarAngle = 0.22;
     controls.maxPolarAngle = Math.PI * 0.455;
     controls.screenSpacePanning = false;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
     controls.touches = {
       ONE: THREE.TOUCH.PAN,
       TWO: THREE.TOUCH.DOLLY_PAN,
@@ -463,10 +548,10 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     });
 
     // Warm Sun Key Light + Cool Nordic Sky Hemisphere Fill + Subtle Rim
-    const hemiLight = new THREE.HemisphereLight(0x9fd8ff, 0x455a36, 0.92);
+    const hemiLight = new THREE.HemisphereLight(0x9fd8ff, 0x455a36, 0.86);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xfff1d6, 2.02);
+    const sunLight = new THREE.DirectionalLight(0xfff1d6, 1.78);
     sunLight.position.set(110, 145, 75);
     sunLight.castShadow = !isSoftwareGl;
     sunLight.shadow.mapSize.width = 1024;
@@ -834,19 +919,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       const vz = posAttr.getZ(i);
       let vy = 0;
 
-      // Carve fjord seabed on the left coast
+      // Carve fjord seabed on the left coast; otherwise match getTerrainHeightAt exact surface
       const shore = fjordShorelineX(vz);
       if (vx < shore + 2.5 && vz > -62 && vz < 82) {
         const depthT = Math.min(1, (shore + 2.5 - vx) / 28);
         vy = -depthT * 10.5;
-      } else if (vx > 44 && vx < 110 && vz < -70 && vz > -118) {
-        // Gentle rise for the upper-right terraced amphitheater hill
-        const hillT = Math.min(1, (-70 - vz) / 48);
-        vy = hillT * 5.8;
-      } else if (vz < -92) {
-        // Lush forest ridge gentle elevation at back edge
-        const ridgeT = Math.min(1, (-92 - vz) / 38);
-        vy = ridgeT * 4.5;
+      } else {
+        vy = Math.max(0, getTerrainHeightAt(vx, vz) - 0.04);
       }
       posAttr.setY(i, vy);
     }
@@ -969,40 +1048,67 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       const dx = x2 - x1;
       const dz = z2 - z1;
       const len = Math.hypot(dx, dz);
+      if (len < 0.1) return;
       const ang = Math.atan2(dz, dx);
+      const edgeOffset = rw * 0.5 - 0.42;
 
-      const seg = new THREE.Mesh(new THREE.BoxGeometry(len + 1.4, 0.08, rw), roadMat);
-      seg.position.set((x1 + x2) / 2, 0.05, (z1 + z2) / 2);
-      seg.rotation.y = -ang;
-      seg.receiveShadow = true;
-      slabGroup.add(seg);
+      const subSteps = Math.max(1, Math.ceil(len / 5.0));
+      for (let sIdx = 0; sIdx < subSteps; sIdx++) {
+        const t0 = sIdx / subSteps;
+        const t1 = (sIdx + 1) / subSteps;
+        const sx1 = x1 + dx * t0;
+        const sz1 = z1 + dz * t0;
+        const sx2 = x1 + dx * t1;
+        const sz2 = z1 + dz * t1;
+        const segLen = Math.hypot(sx2 - sx1, sz2 - sz1);
+        const mx = (sx1 + sx2) * 0.5;
+        const mz = (sz1 + sz2) * 0.5;
+        const gy1 = getTerrainHeightAt(sx1, sz1);
+        const gy2 = getTerrainHeightAt(sx2, sz2);
+        const gyMid = Math.max(getTerrainHeightAt(mx, mz), (gy1 + gy2) * 0.5);
+        const pitch = Math.atan2(gy2 - gy1, Math.max(0.1, segLen));
 
-      // Norwegian yellow dashed centerline
-      const dashCount = Math.max(1, Math.floor(len / 4.8));
-      for (let dIdx = 0; dIdx < dashCount; dIdx++) {
-        if (dIdx % 2 === 1) continue;
-        const t = (dIdx + 0.5) / dashCount;
-        const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.34), yellowLineMat);
-        dash.rotation.x = -Math.PI / 2;
-        dash.rotation.z = -ang;
-        dash.position.set(x1 + dx * t, 0.135, z1 + dz * t);
-        slabGroup.add(dash);
+        const segGroup = new THREE.Group();
+        segGroup.position.set(mx, gyMid, mz);
+        segGroup.rotation.order = 'YXZ';
+        segGroup.rotation.y = -ang;
+        segGroup.rotation.z = pitch;
+
+        const overlap = sIdx === subSteps - 1 ? 0.45 : 0.25;
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen + overlap, 0.08, rw), roadMat);
+        seg.position.y = 0;
+        seg.receiveShadow = true;
+        segGroup.add(seg);
+
+        // Norwegian yellow dashed centerline
+        if (sIdx % 2 === 0 && segLen >= 1.6) {
+          const dash = new THREE.Mesh(
+            new THREE.PlaneGeometry(Math.min(2.5, segLen * 0.72), 0.34),
+            yellowLineMat,
+          );
+          dash.rotation.x = -Math.PI / 2;
+          dash.position.set(0, 0.056, 0);
+          segGroup.add(dash);
+        }
+
+        // Solid white outer edge lines along both curbs
+        for (const side of [-1, 1]) {
+          const edge = new THREE.Mesh(new THREE.PlaneGeometry(segLen + overlap * 0.6, 0.24), lineMat);
+          edge.rotation.x = -Math.PI / 2;
+          edge.position.set(0, 0.053, edgeOffset * side);
+          segGroup.add(edge);
+        }
+
+        slabGroup.add(segGroup);
       }
 
-      // Solid white outer edge lines along both curbs
-      const nx = -Math.sin(ang);
-      const nz = Math.cos(ang);
-      const edgeOffset = rw * 0.5 - 0.42;
-      for (const side of [-1, 1]) {
-        const edge = new THREE.Mesh(new THREE.PlaneGeometry(len + 0.8, 0.24), lineMat);
-        edge.rotation.x = -Math.PI / 2;
-        edge.rotation.z = -ang;
-        edge.position.set(
-          (x1 + x2) / 2 + nx * edgeOffset * side,
-          0.132,
-          (z1 + z2) / 2 + nz * edgeOffset * side,
-        );
-        slabGroup.add(edge);
+      // Asphalt corner joint disc so multi-segment bends connect seamlessly without overlaps or gaps
+      if (Math.hypot(x1 - ROUNDABOUT_CENTER.x, z1 - ROUNDABOUT_CENTER.z) > ROUNDABOUT_CENTER.outerRadius + 1.5) {
+        const jGy = getTerrainHeightAt(x1, z1);
+        const joint = new THREE.Mesh(new THREE.CylinderGeometry(rw * 0.5, rw * 0.5, 0.076, 16), roadMat);
+        joint.position.set(x1, jGy - 0.003, z1);
+        joint.receiveShadow = true;
+        slabGroup.add(joint);
       }
     }
 
@@ -1022,10 +1128,10 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         const offset = (si - (stripeCount - 1) / 2) * 1.05;
         const bar = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 0.55), lineMat);
         bar.rotation.x = -Math.PI / 2;
-        bar.position.set(0, 0.145, offset);
+        bar.position.set(0, 0.062, offset);
         group.add(bar);
       }
-      group.position.set(cx, 0, cz);
+      group.position.set(cx, getTerrainHeightAt(cx, cz), cz);
       group.rotation.y = roadAngle;
       slabGroup.add(group);
     };
@@ -1034,12 +1140,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     addCrosswalk(-32, 90, 9.0, 0.1); // Campus boulevard crossing near roundabout
 
     // Roundabout (Rundkjøring) ring, lane markings, yield lines & central green island
+    const rbY = getTerrainHeightAt(ROUNDABOUT_CENTER.x, ROUNDABOUT_CENTER.z);
     const rbRing = new THREE.Mesh(
       new THREE.RingGeometry(ROUNDABOUT_CENTER.innerRadius, ROUNDABOUT_CENTER.outerRadius, 36),
       roadMat,
     );
     rbRing.rotation.x = -Math.PI / 2;
-    rbRing.position.set(ROUNDABOUT_CENTER.x, 0.075, ROUNDABOUT_CENTER.z);
+    rbRing.position.set(ROUNDABOUT_CENTER.x, rbY + 0.036, ROUNDABOUT_CENTER.z);
     rbRing.receiveShadow = true;
     slabGroup.add(rbRing);
 
@@ -1052,7 +1159,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       lineMat,
     );
     rbOuterStripe.rotation.x = -Math.PI / 2;
-    rbOuterStripe.position.set(ROUNDABOUT_CENTER.x, 0.135, ROUNDABOUT_CENTER.z);
+    rbOuterStripe.position.set(ROUNDABOUT_CENTER.x, rbY + 0.056, ROUNDABOUT_CENTER.z);
     slabGroup.add(rbOuterStripe);
 
     const rbMidR = (ROUNDABOUT_CENTER.innerRadius + ROUNDABOUT_CENTER.outerRadius) * 0.5;
@@ -1064,7 +1171,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       dash.rotation.z = -theta + Math.PI / 2;
       dash.position.set(
         ROUNDABOUT_CENTER.x + Math.cos(theta) * rbMidR,
-        0.138,
+        rbY + 0.058,
         ROUNDABOUT_CENTER.z + Math.sin(theta) * rbMidR,
       );
       slabGroup.add(dash);
@@ -1079,7 +1186,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         yieldBar.rotation.z = -tTheta + Math.PI / 2;
         yieldBar.position.set(
           ROUNDABOUT_CENTER.x + Math.cos(tTheta) * (ROUNDABOUT_CENTER.outerRadius + 0.6),
-          0.138,
+          rbY + 0.058,
           ROUNDABOUT_CENTER.z + Math.sin(tTheta) * (ROUNDABOUT_CENTER.outerRadius + 0.6),
         );
         slabGroup.add(yieldBar);
@@ -1095,14 +1202,14 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       ),
       new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.8 }),
     );
-    rbCurb.position.set(ROUNDABOUT_CENTER.x, 0.18, ROUNDABOUT_CENTER.z);
+    rbCurb.position.set(ROUNDABOUT_CENTER.x, rbY + 0.14, ROUNDABOUT_CENTER.z);
     slabGroup.add(rbCurb);
 
     const rbGrass = new THREE.Mesh(
       new THREE.CylinderGeometry(ROUNDABOUT_CENTER.innerRadius, ROUNDABOUT_CENTER.innerRadius, 0.42, 28),
       grassMat,
     );
-    rbGrass.position.set(ROUNDABOUT_CENTER.x, 0.2, ROUNDABOUT_CENTER.z);
+    rbGrass.position.set(ROUNDABOUT_CENTER.x, rbY + 0.16, ROUNDABOUT_CENTER.z);
     rbGrass.receiveShadow = true;
     slabGroup.add(rbGrass);
 
@@ -1110,11 +1217,12 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     const parkingLots = [
       { x: -37, z: 6, w: 62, d: 44, angle: -0.06 }, // Main NMK Lot
       { x: 10, z: 64, w: 22, d: 24, angle: 0 }, // Central-Front Ankeret Lot
-      { x: 78, z: -44, w: 12, d: 64, angle: 0 }, // East Lot
+      { x: 78, z: -43, w: 12, d: 54, angle: 0 }, // East Lot (clears northern terrace slope)
     ];
     for (const lot of parkingLots) {
+      const lotY = getTerrainHeightAt(lot.x, lot.z);
       const pad = new THREE.Mesh(new THREE.BoxGeometry(lot.w, 0.06, lot.d), roadMat);
-      pad.position.set(lot.x, 0.04, lot.z);
+      pad.position.set(lot.x, lotY + 0.005, lot.z);
       pad.rotation.y = lot.angle;
       pad.receiveShadow = true;
       slabGroup.add(pad);
@@ -1125,13 +1233,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       const stripe = new THREE.Mesh(new THREE.PlaneGeometry(54, 0.28), lineMat);
       stripe.rotation.x = -Math.PI / 2;
       stripe.rotation.z = -0.06;
-      stripe.position.set(-37, 0.11, pz);
+      stripe.position.set(-37, getTerrainHeightAt(-37, pz) + 0.048, pz);
       slabGroup.add(stripe);
     }
     for (let pz = 56; pz <= 70; pz += 8) {
       const stripe = new THREE.Mesh(new THREE.PlaneGeometry(18, 0.24), lineMat);
       stripe.rotation.x = -Math.PI / 2;
-      stripe.position.set(10, 0.11, pz);
+      stripe.position.set(10, getTerrainHeightAt(10, pz) + 0.048, pz);
       slabGroup.add(stripe);
     }
 
@@ -1210,6 +1318,40 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       return proxy;
     };
 
+    // Interior & Exterior Building Registry (seamless cutaway multi-level views including B1 basements!)
+    const buildingInteriorMap = new Map<
+      string,
+      {
+        shell: THREE.Object3D;
+        interior: THREE.Group | null;
+        visual: BuiltInteriorVisual | null;
+        baseY: number;
+      }
+    >();
+    const getIndoorFloorOffsetY = (viewedFloor: number, entityFloor: number): number =>
+      entityFloor * FLOOR_HEIGHT_M + (viewedFloor < 0 ? FLOOR_HEIGHT_M + 0.16 : 0);
+    const isIndoorFloorVisible = (viewedFloor: number, entityFloor: number): boolean =>
+      viewedFloor < 0 ? entityFloor === viewedFloor : entityFloor >= 0 && entityFloor <= viewedFloor;
+    const registerBuildingShell = (id: string, shell: THREE.Object3D, baseY = 0) => {
+      buildingInteriorMap.set(id, { shell, interior: null, visual: null, baseY });
+    };
+    const ensureInteriorVisual = (bldgId: string): THREE.Group | null => {
+      const entry = buildingInteriorMap.get(bldgId);
+      if (!entry) return null;
+      if (entry.interior) return entry.interior;
+      const hb = simRef.current.hitboxes.find((h) => h.id === bldgId);
+      const spec = getBuildingInteriorSpec(bldgId);
+      if (!hb || !spec) return null;
+      const built = buildBuildingInteriorGroup(hb, spec, textures, isSoftwareGl);
+      built.group.position.set(hb.x, entry.baseY, hb.z);
+      built.group.rotation.y = -hb.angle;
+      built.group.visible = false;
+      scene.add(built.group);
+      entry.visual = built;
+      entry.interior = built.group;
+      return built.group;
+    };
+
     // NMK 3-Wing Maritime Complex + Skybridges + Flagpoles
     const nmkWings = [
       { id: 'bldg_nmk_south', x: -36, z: -36, w: 64, d: 19, h: 14 },
@@ -1228,6 +1370,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       wing.position.set(w.x, 0, w.z);
       wing.rotation.y = -0.08;
       scene.add(wing);
+      registerBuildingShell(w.id, wing, 0);
       registerHitProxy({ type: 'hitbox', id: w.id }, w.x, w.h / 2, w.z, w.w, w.h, w.d, -0.08);
     }
 
@@ -1263,6 +1406,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     const ankeret = buildAnkeretRotundaBuilding(textures, isSoftwareGl);
     ankeret.position.set(33, 0, 14);
     scene.add(ankeret);
+    registerBuildingShell('bldg_ankeret', ankeret, 0);
     registerHitProxy({ type: 'hitbox', id: 'bldg_ankeret' }, 33, 7, 14, 46, 14, 42);
 
     const ankeretGlowMats: THREE.MeshStandardMaterial[] = [];
@@ -1282,6 +1426,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     });
     lanternen.position.set(28, 0, -48);
     scene.add(lanternen);
+    registerBuildingShell('bldg_lanternen_tower', lanternen, 0);
     registerHitProxy({ type: 'hitbox', id: 'bldg_lanternen_tower' }, 28, 10.5, -48, 15, 21, 44);
 
     const labHall = buildModernAcademicWing({
@@ -1294,6 +1439,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     });
     labHall.position.set(52, 0, -46);
     scene.add(labHall);
+    registerBuildingShell('bldg_lab_hall', labHall, 0);
     registerHitProxy({ type: 'hitbox', id: 'bldg_lab_hall' }, 52, 4.8, -46, 32, 9.5, 38);
 
     // Teknologibygget (Lower-Right Wedge White Building)
@@ -1308,6 +1454,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     wedge.position.set(56, 0, 70);
     wedge.rotation.y = 0.06;
     scene.add(wedge);
+    registerBuildingShell('bldg_wedge_south', wedge, 0);
     registerHitProxy({ type: 'hitbox', id: 'bldg_wedge_south' }, 56, 6.2, 70, 36, 12.5, 26, 0.06);
 
     // Sundebygget (Far-Right East Wing)
@@ -1321,6 +1468,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     });
     eastWing.position.set(98, 0, -48);
     scene.add(eastWing);
+    registerBuildingShell('bldg_east_wing', eastWing, 0);
     registerHitProxy({ type: 'hitbox', id: 'bldg_east_wing' }, 98, 7, -48, 20, 14, 68);
 
     // Fogdegården Historic Norwegian Houses
@@ -1344,8 +1492,17 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       house.position.set(hs.x, 0, hs.z);
       house.rotation.y = hs.rot;
       scene.add(house);
+      registerBuildingShell(hs.id, house, 0);
       registerHitProxy({ type: 'hitbox', id: hs.id }, hs.x, (hs.wh + hs.rh) / 2, hs.z, hs.w, hs.wh + hs.rh, hs.d, hs.rot);
     }
+
+    // Woods Onboarding Cabin (Skogshytta) in north pine clearing
+    const cabinY = getTerrainHeightAt(20, -116);
+    const setupCabin = buildTimberCabinModel(textures);
+    setupCabin.position.set(20, cabinY, -116);
+    scene.add(setupCabin);
+    registerBuildingShell('bldg_setup_cabin', setupCabin, cabinY);
+    registerHitProxy({ type: 'hitbox', id: 'bldg_setup_cabin' }, 20, cabinY + 3.4, -116, 11.4, 6.8, 9.4);
 
     // Fjord Boathouses (Naustene), Wooden Piers & Bobbing Sailboats
     const naustSpecs = [
@@ -1367,7 +1524,8 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       naust.position.set(ns.x, -0.3, ns.z);
       naust.rotation.y = -0.1;
       scene.add(naust);
-      registerHitProxy({ type: 'hitbox', id: ns.id }, ns.x, 2.5, ns.z, 10, 5.5, 7);
+      registerBuildingShell(ns.id, naust, -0.3);
+      registerHitProxy({ type: 'hitbox', id: ns.id }, ns.x, 2.5, ns.z, 10, 5.5, 7, -0.1);
 
       // Wooden timber dock jutting into Borgundfjorden
       const pier = new THREE.Mesh(new THREE.BoxGeometry(11, 0.35, 2.2), pierMat);
@@ -1446,6 +1604,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     wardrobeTent.position.set(42, 0, 42);
     scene.add(wardrobeTent);
     registerHitProxy({ type: 'hitbox', id: 'tent_wardrobe' }, 42, 1.8, 42, 5.6, 3.6, 4.4);
+
+    // Mystic Golden Creator Dumpling Shrine on the Green Amphitheater Ridge
+    const dumplingTerrainY = getTerrainHeightAt(68, -82);
+    const creatorDumpling = buildCreatorDumplingModel();
+    creatorDumpling.group.position.set(68, dumplingTerrainY, -82);
+    scene.add(creatorDumpling.group);
+    registerHitProxy({ type: 'hitbox', id: 'creator_dumpling' }, 68, dumplingTerrainY + 1.3, -82, 2.8, 2.8, 2.8);
 
     // Instanced 1st-Person Street Detail Props (streetlamps, bistro tables, harbor bollards, timetable signs)
     const streetDetails = buildStreetDetailsGroup();
@@ -1623,22 +1788,29 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
 
     for (let i = 0; i < PARKED_CARS.length; i++) {
       const pc = PARKED_CARS[i];
+      const gyC = getTerrainHeightAt(pc.x, pc.z);
+      const fwdX = Math.cos(pc.angle);
+      const fwdZ = -Math.sin(pc.angle);
+      const gyF = getTerrainHeightAt(pc.x + fwdX * 1.4, pc.z + fwdZ * 1.4);
+      const gyR = getTerrainHeightAt(pc.x - fwdX * 1.4, pc.z - fwdZ * 1.4);
+      const baseGroundY = Math.max(gyC, (gyF + gyR) * 0.5);
+      const pitch = Math.atan2(gyF - gyR, 2.8);
       parkedCarSlotLookup.set(pc.id, { car: pc, idx: i });
-      _euler.set(0, pc.angle, 0);
+      _euler.set(0, pc.angle, pitch, 'YXZ');
       _quat.setFromEuler(_euler);
       _scale.set(1, 1, 1);
 
-      _v3.set(pc.x, 0.5, pc.z);
+      _v3.set(0, 0.44, 0).applyQuaternion(_quat).add(new THREE.Vector3(pc.x, baseGroundY, pc.z));
       _mat4.compose(_v3, _quat, _scale);
       parkedBodyInst.setMatrixAt(i, _mat4);
       _color.set(pc.color);
       parkedBodyInst.setColorAt(i, _color);
 
-      _v3.set(pc.x, 1.15, pc.z);
+      _v3.set(0, 1.09, 0).applyQuaternion(_quat).add(new THREE.Vector3(pc.x, baseGroundY, pc.z));
       _mat4.compose(_v3, _quat, _scale);
       parkedCabinInst.setMatrixAt(i, _mat4);
 
-      registerHitProxy({ type: 'hitbox', id: pc.id }, pc.x, 0.8, pc.z, 4.2, 1.6, 2.0, pc.angle);
+      registerHitProxy({ type: 'hitbox', id: pc.id }, pc.x, baseGroundY + 0.8, pc.z, 4.2, 1.6, 2.0, pc.angle);
     }
     parkedBodyInst.instanceMatrix.needsUpdate = true;
     parkedCabinInst.instanceMatrix.needsUpdate = true;
@@ -1726,8 +1898,19 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
 
         const dyn = movedDynamicMeshes.get(id);
         if (dyn) {
-          const gy = getTerrainHeightAt(hb.x, hb.z);
-          dyn.position.set(hb.x, gy, hb.z);
+          const gyC = getTerrainHeightAt(hb.x, hb.z);
+          if (hb.kind === 'car') {
+            const fwdX = Math.cos(hb.angle);
+            const fwdZ = -Math.sin(hb.angle);
+            const gyF = getTerrainHeightAt(hb.x + fwdX * 1.4, hb.z + fwdZ * 1.4);
+            const gyR = getTerrainHeightAt(hb.x - fwdX * 1.4, hb.z - fwdZ * 1.4);
+            dyn.position.set(hb.x, Math.max(gyC, (gyF + gyR) * 0.5) + 0.04, hb.z);
+            dyn.rotation.order = 'YXZ';
+            dyn.rotation.y = hb.angle;
+            dyn.rotation.z = Math.atan2(gyF - gyR, 2.8);
+          } else {
+            dyn.position.set(hb.x, gyC, hb.z);
+          }
         }
         const proxy = hitboxProxyMap.get(id);
         if (proxy) {
@@ -1821,7 +2004,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     // Play Mode Human Players + Drop-Off Arrival Sedan Meshes (auto-rebuilds rig on outfit edit!)
     const playerVisuals = new Map<
       string,
-      { rig: NpcRig; hitProxy: THREE.Mesh; arrivalCar: THREE.Group; appearanceKey: string }
+      {
+        rig: NpcRig;
+        hitProxy: THREE.Mesh;
+        arrivalCar: THREE.Group;
+        appearanceKey: string;
+        lastHeldKey: string;
+      }
     >();
     const syncPlayerVisuals = () => {
       const players = simRef.current.players;
@@ -1849,7 +2038,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           arrivalCar.visible = false;
           scene.add(arrivalCar);
           const hitProxy = registerHitProxy({ type: 'player', id: p.playerId }, p.x, 1.0, p.z, 1.3, 2.2, 1.3);
-          playerVisuals.set(p.playerId, { rig, hitProxy, arrivalCar, appearanceKey: nextAppKey });
+          playerVisuals.set(p.playerId, {
+            rig,
+            hitProxy,
+            arrivalCar,
+            appearanceKey: nextAppKey,
+            lastHeldKey: '',
+          });
         } else if (existingPv.appearanceKey !== nextAppKey) {
           scene.remove(existingPv.rig.root);
           const newRig = buildNpcRig(p.appearance, textures.shadowDisc);
@@ -1859,6 +2054,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           scene.add(newRig.root);
           existingPv.rig = newRig;
           existingPv.appearanceKey = nextAppKey;
+          existingPv.lastHeldKey = '';
         }
       }
     };
@@ -2168,12 +2364,39 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       timerId: number;
     } | null = null;
 
-    // Smooth First-Person Camera Look State
+    // Smooth First-Person & Third-Person Pointer Lock Look State
+    canvasElRef.current = renderer.domElement;
     let fpvLookActive = false;
+    let fpvLookPointerId: number | null = null;
+    let isPointerLocked = false;
     let fpvLastX = 0;
     let fpvLastY = 0;
     let fpvYaw = 0;
     let fpvPitch = -0.06;
+    let tpvTheta = -Math.PI * 0.25;
+    let tpvPhi = 0.92;
+    let tpvDist = 34;
+
+    const syncTpvSphericalFromCamera = () => {
+      const offX = camera.position.x - controls.target.x;
+      const offY = camera.position.y - controls.target.y;
+      const offZ = camera.position.z - controls.target.z;
+      const r = Math.max(7, Math.min(120, Math.hypot(offX, offY, offZ)));
+      tpvDist = r;
+      tpvPhi = Math.max(0.22, Math.min(Math.PI * 0.455, Math.acos(Math.max(-1, Math.min(1, offY / r)))));
+      tpvTheta = Math.atan2(offX, offZ);
+    };
+
+    const handlePointerLockChange = () => {
+      isPointerLocked = document.pointerLockElement === renderer.domElement;
+      if (isPointerLocked) {
+        fpvLookActive = false;
+        fpvLookPointerId = null;
+        syncTpvSphericalFromCamera();
+      }
+      onPointerLockChangeRef.current?.(isPointerLocked);
+    };
+    document.addEventListener('pointerlockchange', handlePointerLockChange);
 
     const clearPendingHold = () => {
       if (pendingHold) {
@@ -2219,13 +2442,25 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (isPointerLocked) {
+        if (firstPersonRef.current) {
+          fpvYaw -= (e.movementX || 0) * 0.0028;
+          fpvPitch = Math.max(-0.78, Math.min(0.72, fpvPitch - (e.movementY || 0) * 0.0024));
+        } else if (playModeActiveRef.current) {
+          tpvTheta -= (e.movementX || 0) * 0.0032;
+          tpvPhi = Math.max(0.22, Math.min(Math.PI * 0.455, tpvPhi - (e.movementY || 0) * 0.0026));
+        }
+        return;
+      }
+
       if (fpvLookActive) {
+        if (fpvLookPointerId !== null && e.pointerId !== fpvLookPointerId) return;
         const dx = e.clientX - fpvLastX;
         const dy = e.clientY - fpvLastY;
         fpvLastX = e.clientX;
         fpvLastY = e.clientY;
         fpvYaw -= dx * 0.0045;
-        fpvPitch = Math.max(-0.65, Math.min(0.65, fpvPitch - dy * 0.004));
+        fpvPitch = Math.max(-0.72, Math.min(0.68, fpvPitch - dy * 0.004));
         return;
       }
 
@@ -2241,7 +2476,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           dragHasMoved = true;
           const nx = hit.x + dragOffsetX;
           const nz = hit.z + dragOffsetZ;
-          moveWorldEntity(simRef.current, draggingRef, nx, nz);
+          moveWorldEntity(simRef.current, draggingRef, nx, nz, isAdminRef.current);
           syncMovedWorldObjects();
           syncBuiltMeshes();
         }
@@ -2262,14 +2497,48 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       dragHasMoved = false;
       clearPendingHold();
 
+      const wantPlayCapture =
+        isPlayingRef.current &&
+        playModeActiveRef.current &&
+        Boolean(localPlayerIdRef.current) &&
+        !modalOpenRef.current &&
+        pointerCaptureWantedRef.current;
+
+      if (
+        wantPlayCapture &&
+        e.button === 0 &&
+        e.pointerType === 'mouse' &&
+        !isPointerLocked &&
+        renderer.domElement.requestPointerLock
+      ) {
+        try {
+          const res = renderer.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
+          if (res && typeof res.catch === 'function') res.catch(() => {});
+        } catch {
+          // ignore pointer lock restrictions in sandboxed/headless environments
+        }
+      }
+
       const inFpvLook =
         isPlayingRef.current &&
         firstPersonRef.current &&
+        !modalOpenRef.current &&
         ((playModeActiveRef.current && Boolean(localPlayerIdRef.current)) || Boolean(selectedRefMut.current));
       if (inFpvLook && e.button === 0) {
-        fpvLookActive = true;
-        fpvLastX = e.clientX;
-        fpvLastY = e.clientY;
+        if (e.pointerType === 'mouse' && !isPointerLocked && renderer.domElement.requestPointerLock) {
+          try {
+            const res = renderer.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
+            if (res && typeof res.catch === 'function') res.catch(() => {});
+          } catch {
+            // ignore pointer lock restrictions in sandboxed/headless environments
+          }
+        }
+        if (fpvLookPointerId === null) {
+          fpvLookActive = true;
+          fpvLookPointerId = e.pointerId;
+          fpvLastX = e.clientX;
+          fpvLastY = e.clientY;
+        }
         return;
       }
 
@@ -2291,7 +2560,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       if (hits.length === 0) return;
 
       const hitRef = hits[0].object.userData.selectRef as SelectedEntityRef;
-      if (!hitRef || !isEntityMovable(hitRef, simRef.current.hitboxes)) return;
+      if (!hitRef || !isEntityMovable(hitRef, simRef.current.hitboxes, isAdminRef.current)) return;
       if (deletedEntityCheck(simRef.current, hitRef.id)) return;
 
       const startX = e.clientX;
@@ -2329,10 +2598,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (fpvLookActive) {
+      if (fpvLookActive && (fpvLookPointerId === null || e.pointerId === fpvLookPointerId)) {
         fpvLookActive = false;
+        fpvLookPointerId = null;
         return;
       }
+
+      if (e.button !== 0) return;
 
       clearPendingHold();
 
@@ -2357,7 +2629,6 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       const distMoved = Math.hypot(e.clientX - downX, e.clientY - downY);
       if (distMoved > 6) return; // ignore camera drags
 
-      // In Play Mode, taps don't hijack camera selection away from player (optional quick inspect only when clicking other entities)
       if (!isPlayingRef.current) return;
 
       // 1. Build Placement Mode
@@ -2395,23 +2666,43 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         return;
       }
 
-      // 3. Standard Entity Selection (skip in Play Mode so camera stays cleanly on player!)
-      if (playModeActiveRef.current) return;
+      // 3. Entity Selection (enabled in Creator Mode AND 3rd-person Play Mode! Only skip in 1st-Person POV)
+      if (playModeActiveRef.current && firstPersonRef.current) return;
 
       for (const h of hits) {
         const ref = h.object.userData.selectRef as SelectedEntityRef;
-        if (ref && !deletedEntityCheck(simRef.current, ref.id)) {
-          onSelectRef.current(ref);
-          return;
+        if (!ref || deletedEntityCheck(simRef.current, ref.id)) continue;
+        if (playModeActiveRef.current && ref.type === 'player' && ref.id === localPlayerIdRef.current) {
+          continue;
         }
+        if (activeInteriorId && ref.type === 'hitbox' && ref.id === activeInteriorId) {
+          continue;
+        }
+        onSelectRef.current(ref);
+        return;
       }
       onSelectRef.current(null);
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (fpvLookActive && (fpvLookPointerId === null || e.pointerId === fpvLookPointerId)) {
+        fpvLookActive = false;
+        fpvLookPointerId = null;
+      }
+      clearPendingHold();
+    };
+
+    const onWheelLockZoom = (e: WheelEvent) => {
+      if (isPointerLocked && playModeActiveRef.current && !firstPersonRef.current) {
+        tpvDist = Math.max(controls.minDistance, Math.min(controls.maxDistance, tpvDist * (1 + e.deltaY * 0.001)));
+      }
     };
 
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', clearPendingHold);
+    renderer.domElement.addEventListener('wheel', onWheelLockZoom, { passive: true });
+    window.addEventListener('pointercancel', onPointerCancel);
 
     // ResizeObserver for container-accurate responsiveness
     const ro = new ResizeObserver((entries) => {
@@ -2444,6 +2735,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     let disposed = false;
     let lastTime = performance.now();
     let hudSyncAccum = 0;
+    let playerNetAccum = 0;
     let simAccum = 0;
     let flyoverAngle = 0;
     let appliedWeather: WeatherType | null = null;
@@ -2579,13 +2871,16 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       if (runSelectionPass) {
         lastBubbleCandidateAt = nowMs;
 
-        // Score nearby outdoor NPCs (skip hidden/indoors/self in FPV)
+        // Score nearby visible NPCs (respecting cutaway building & floor visibility)
         const candidates: { npc: (typeof s.npcs)[number]; priority: number }[] = [];
         for (let i = 0; i < s.npcs.length; i++) {
           const npc = s.npcs[i];
+          const npcFloor = npc.insideFloor ?? 0;
           if (
             npc.state === 'riding_bus' ||
-            npc.state === 'inside_building' ||
+            (npc.state === 'inside_building' &&
+              (npc.insideBuildingId !== activeInteriorId ||
+                !isIndoorFloorVisible(activeViewedFloor, npcFloor))) ||
             npc.state === 'driving_car'
           ) {
             continue;
@@ -2608,7 +2903,14 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           );
 
         const projectNpcBubble = (npc: (typeof s.npcs)[number]) => {
-          _v3.set(npc.x, 2.85 * npc.appearance.heightScale, npc.z);
+          const indoorEntry =
+            npc.state === 'inside_building' && npc.insideBuildingId
+              ? buildingInteriorMap.get(npc.insideBuildingId)
+              : undefined;
+          const baseGroundY = indoorEntry
+            ? indoorEntry.baseY + 0.35 + getIndoorFloorOffsetY(activeViewedFloor, npc.insideFloor ?? 0)
+            : getTerrainHeightAt(npc.x, npc.z);
+          _v3.set(npc.x, baseGroundY + 2.85 * npc.appearance.heightScale, npc.z);
           _v3.project(camera);
           if (_v3.z < -1 || _v3.z > 1 || Math.abs(_v3.x) > 0.94 || Math.abs(_v3.y) > 0.94) {
             return null;
@@ -2629,7 +2931,9 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           if (
             !npc ||
             npc.state === 'riding_bus' ||
-            npc.state === 'inside_building' ||
+            (npc.state === 'inside_building' &&
+              (npc.insideBuildingId !== activeInteriorId ||
+                !isIndoorFloorVisible(activeViewedFloor, npc.insideFloor ?? 0))) ||
             npc.state === 'driving_car' ||
             (inFpv && sel?.type === 'npc' && sel.id === npc.id)
           ) {
@@ -2684,7 +2988,14 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           popSlotOut(el);
           continue;
         }
-        _v3.set(npc.x, 2.85 * npc.appearance.heightScale, npc.z);
+        const bubbleIndoor =
+          npc.state === 'inside_building' && npc.insideBuildingId
+            ? buildingInteriorMap.get(npc.insideBuildingId)
+            : undefined;
+        const bubbleGroundY = bubbleIndoor
+          ? bubbleIndoor.baseY + 0.35 + getIndoorFloorOffsetY(activeViewedFloor, npc.insideFloor ?? 0)
+          : getTerrainHeightAt(npc.x, npc.z);
+        _v3.set(npc.x, bubbleGroundY + 2.85 * npc.appearance.heightScale, npc.z);
         _v3.project(camera);
         if (_v3.z < -1 || _v3.z > 1 || Math.abs(_v3.x) > 0.94 || Math.abs(_v3.y) > 0.94) {
           popSlotOut(el);
@@ -2705,7 +3016,8 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
 
         if (c.lastReady !== readyToPop) {
           c.lastReady = readyToPop;
-          el.style.pointerEvents = readyToPop ? 'auto' : 'none';
+          el.style.pointerEvents =
+            readyToPop && !(playModeActiveRef.current && firstPersonRef.current) ? 'auto' : 'none';
           if (c.anim) {
             c.anim.style.opacity = readyToPop ? '1' : '0';
             c.anim.style.transform = readyToPop ? 'translateY(0px) scale(1)' : 'translateY(12px) scale(0.55)';
@@ -2761,6 +3073,12 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
     } | null = null;
     let wasPlayMode = false;
     let lastFpvSubjectKey = '';
+    let prevPlayFollowTarget: { x: number; y: number; z: number } | null = null;
+    let activeInteriorId: string | null = null;
+    let lastActiveInteriorId: string | null = null;
+    let activeViewedFloor = 0;
+    let lastViewedFloor = 0;
+    let interiorZoomDistTarget: number | null = null;
 
     const syncPlayerOverlays = (camDist: number, w: number, h: number) => {
       const s = simRef.current;
@@ -2773,6 +3091,17 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       const visiblePlayers = isPlayingRef.current
         ? s.players.filter((p) => {
             if (inFpv && playModeActiveRef.current && p.playerId === pidLocal) return false;
+            if (p.activity === 'inside_building') {
+              if (p.activityTargetId === 'bldg_setup_cabin' && p.playerId !== pidLocal) {
+                return false;
+              }
+              if (
+                p.activityTargetId !== activeInteriorId ||
+                !isIndoorFloorVisible(activeViewedFloor, p.insideFloor ?? 0)
+              ) {
+                return false;
+              }
+            }
             if (!p.isHumanControlled && camDist > 115) return false;
             return true;
           })
@@ -2784,23 +3113,35 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         if (!el || !p) {
           if (el && el.style.opacity !== '0') {
             el.style.opacity = '0';
+            el.style.visibility = 'hidden';
             el.style.pointerEvents = 'none';
           }
           continue;
         }
 
+        const pIndoor =
+          p.activity === 'inside_building' && p.activityTargetId
+            ? buildingInteriorMap.get(p.activityTargetId)
+            : undefined;
+        const pFloorBaseY = pIndoor
+          ? pIndoor.baseY + 0.35 + getIndoorFloorOffsetY(activeViewedFloor, p.insideFloor ?? 0)
+          : getTerrainHeightAt(p.x, p.z);
+
         const heightY =
           p.activity === 'arriving_car' || p.activity === 'driving_car'
-            ? 2.4
+            ? pFloorBaseY + 2.4
             : p.activity === 'riding_bus'
-              ? 3.7
-              : ((p.isHumanControlled ? 3.25 : 2.6) * p.appearance.heightScale) + (p.jumpY || 0);
+              ? pFloorBaseY + 3.7
+              : pFloorBaseY +
+                (p.isHumanControlled ? 3.25 : 2.6) * p.appearance.heightScale +
+                (p.jumpY || 0);
 
         _v3.set(p.x, heightY, p.z);
         _v3.project(camera);
         if (_v3.z < -1 || _v3.z > 1 || Math.abs(_v3.x) > 0.96 || Math.abs(_v3.y) > 0.96) {
           if (el.style.opacity !== '0') {
             el.style.opacity = '0';
+            el.style.visibility = 'hidden';
             el.style.pointerEvents = 'none';
           }
           continue;
@@ -2809,7 +3150,9 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         const sy = ((-_v3.y + 1) * 0.5) * h;
 
         if (el.style.opacity !== '1') el.style.opacity = '1';
-        el.style.pointerEvents = playModeActiveRef.current ? 'none' : 'auto';
+        if (el.style.visibility !== 'visible') el.style.visibility = 'visible';
+        el.style.pointerEvents =
+          playModeActiveRef.current && firstPersonRef.current ? 'none' : 'auto';
         el.style.transform = `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0) translate(-50%, -100%)`;
         el.dataset.playerId = p.playerId;
 
@@ -2844,7 +3187,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       const now = performance.now();
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
-      const dt = Math.min(Math.max(rawDt, 0.008), 0.05);
+      const dt = Math.min(Math.max(rawDt, 0.008), isSoftwareGl ? 0.12 : 0.05);
 
       const s = simRef.current;
 
@@ -2907,6 +3250,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         moveZ: rightZ * rawIn.moveX + fwdZ * rawIn.moveZ,
         sprint: rawIn.sprint,
         jump: Boolean(rawIn.jump),
+        descend: Boolean(rawIn.descend),
       };
 
       // Advance simulation continuously on fixed 0.05s steps for deterministic MMORPG sync
@@ -3125,14 +3469,25 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         bm.mesh.rotation.z = Math.sin(elapsedSec * 1.1 + bm.phase) * (s.weather === 'breeze' ? 0.055 : 0.035);
       }
 
-      // Sync 30-seat Buses to Three.js meshes (counting NPCs + riding human players)
+      // Sync 30-seat Buses to Three.js meshes (terrain-clamped & slope-pitched, counting NPCs + players)
       for (const bus of s.buses) {
         const bv = busVisuals.get(bus.id);
         if (!bv) continue;
-        bv.group.position.set(bus.x, 0.08, bus.z);
+        const cos = Math.cos(bus.angle);
+        const sin = Math.sin(bus.angle);
+        const gyC = getTerrainHeightAt(bus.x, bus.z);
+        const gyF = getTerrainHeightAt(bus.x + cos * 3.6, bus.z + sin * 3.6);
+        const gyR = getTerrainHeightAt(bus.x - cos * 3.6, bus.z - sin * 3.6);
+        const roadY = Math.max(gyC, (gyF + gyR) * 0.5) + 0.045;
+        const pitch = Math.atan2(gyF - gyR, 7.2);
+        bv.group.position.set(bus.x, roadY, bus.z);
+        bv.group.rotation.order = 'YXZ';
         bv.group.rotation.y = -bus.angle;
-        bv.hitProxy.position.set(bus.x, 1.6, bus.z);
+        bv.group.rotation.z = pitch;
+        bv.hitProxy.position.set(bus.x, roadY + 1.55, bus.z);
+        bv.hitProxy.rotation.order = 'YXZ';
         bv.hitProxy.rotation.y = -bus.angle;
+        bv.hitProxy.rotation.z = pitch;
 
         let ridingPlayersCount = 0;
         for (let pi = 0; pi < s.players.length; pi++) {
@@ -3153,29 +3508,51 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         );
       }
 
-      // Sync Moving Cars & their clickable proxies
+      // Sync Moving Cars & their clickable proxies (terrain-clamped & slope-pitched)
       for (const mc of s.cars) {
         const cv = movingCarVisuals.get(mc.id);
         if (!cv) continue;
-        cv.group.position.set(mc.x, 0.08, mc.z);
+        const cos = Math.cos(mc.angle);
+        const sin = Math.sin(mc.angle);
+        const gyC = getTerrainHeightAt(mc.x, mc.z);
+        const gyF = getTerrainHeightAt(mc.x + cos * 1.5, mc.z + sin * 1.5);
+        const gyR = getTerrainHeightAt(mc.x - cos * 1.5, mc.z - sin * 1.5);
+        const roadY = Math.max(gyC, (gyF + gyR) * 0.5) + 0.045;
+        const pitch = Math.atan2(gyF - gyR, 3.0);
+        cv.group.position.set(mc.x, roadY, mc.z);
+        cv.group.rotation.order = 'YXZ';
         cv.group.rotation.y = -mc.angle;
-        cv.hitProxy.position.set(mc.x, 0.9, mc.z);
+        cv.group.rotation.z = pitch;
+        cv.hitProxy.position.set(mc.x, roadY + 0.85, mc.z);
+        cv.hitProxy.rotation.order = 'YXZ';
         cv.hitProxy.rotation.y = -mc.angle;
+        cv.hitProxy.rotation.z = pitch;
       }
 
-      // Sync Campus Bicycles & spinning wheels
+      // Sync Campus Bicycles & spinning wheels (terrain-clamped & slope-pitched)
       for (const bk of s.bikes) {
         const bv = bikeVisuals.get(bk.id);
         if (!bv) continue;
-        bv.group.position.set(bk.x, 0.06, bk.z);
+        const cos = Math.cos(bk.angle);
+        const sin = Math.sin(bk.angle);
+        const gyC = getTerrainHeightAt(bk.x, bk.z);
+        const gyF = getTerrainHeightAt(bk.x + cos * 0.58, bk.z + sin * 0.58);
+        const gyR = getTerrainHeightAt(bk.x - cos * 0.58, bk.z - sin * 0.58);
+        const roadY = Math.max(gyC, (gyF + gyR) * 0.5) + 0.045;
+        const pitch = Math.atan2(gyF - gyR, 1.16);
+        bv.group.position.set(bk.x, roadY, bk.z);
+        bv.group.rotation.order = 'YXZ';
         bv.group.rotation.y = -bk.angle;
+        bv.group.rotation.z = pitch;
         const activeSpd = bk.riddenByPlayerId
           ? (s.players.find((p) => p.playerId === bk.riddenByPlayerId)?.carSpeed ?? 0)
           : bk.speed;
         bv.frontWheel.rotation.z -= dt * activeSpd * 2.2;
         bv.rearWheel.rotation.z -= dt * activeSpd * 2.2;
-        bv.hitProxy.position.set(bk.x, 1.0, bk.z);
+        bv.hitProxy.position.set(bk.x, roadY + 0.95, bk.z);
+        bv.hitProxy.rotation.order = 'YXZ';
         bv.hitProxy.rotation.y = -bk.angle;
+        bv.hitProxy.rotation.z = pitch;
       }
 
       const sel = selectedRefMut.current;
@@ -3188,15 +3565,92 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         firstPersonRef.current &&
         (inPlayMode ? Boolean(localPlayer) : Boolean(sel));
 
-      // Sync 36 Articulated Citizens
+      // Seamless Cutaway Interior & Multi-Level Switch (zero loading screens — supports B1 Basement to 3F!)
+      activeInteriorId = inPlayMode
+        ? localPlayer?.activity === 'inside_building'
+          ? localPlayer.activityTargetId
+          : null
+        : peekBuildingIdRef.current || null;
+      activeViewedFloor = inPlayMode
+        ? localPlayer?.insideFloor ?? 0
+        : peekFloorRef.current ?? 0;
+
+      if (
+        activeInteriorId !== lastActiveInteriorId ||
+        (activeInteriorId && activeViewedFloor !== lastViewedFloor)
+      ) {
+        if (lastActiveInteriorId && lastActiveInteriorId !== activeInteriorId) {
+          const prevEntry = buildingInteriorMap.get(lastActiveInteriorId);
+          if (prevEntry) {
+            prevEntry.shell.visible = true;
+            if (prevEntry.interior) prevEntry.interior.visible = false;
+          }
+        }
+        if (activeInteriorId) {
+          const nextEntry = buildingInteriorMap.get(activeInteriorId);
+          const interiorGroup = ensureInteriorVisual(activeInteriorId);
+          if (nextEntry && interiorGroup) {
+            nextEntry.shell.visible = false;
+            interiorGroup.visible = true;
+            nextEntry.visual?.setViewedFloor(activeViewedFloor);
+            interiorGroup.position.y =
+              nextEntry.baseY + (activeViewedFloor < 0 ? FLOOR_HEIGHT_M + 0.16 : 0);
+            const hb = s.hitboxes.find((h) => h.id === activeInteriorId);
+            const span = hb ? Math.max(hb.halfW, hb.halfD) : 14;
+            if (activeInteriorId !== lastActiveInteriorId) {
+              controls.minDistance = 7;
+              controls.maxDistance = Math.max(64, span * 3.4);
+              if (inPlayMode) {
+                interiorZoomDistTarget = Math.min(24, Math.max(12.2, span * 1.25));
+              }
+            }
+            if (!inPlayMode && hb) {
+              const viewOffsetY =
+                Math.max(0, activeViewedFloor) * FLOOR_HEIGHT_M +
+                (activeViewedFloor < 0 ? 0.16 : 0);
+              const targetShiftX = Math.min(5, span * 0.18);
+              cameraGoalTargetRef.current = new THREE.Vector3(
+                hb.x + targetShiftX,
+                nextEntry.baseY + viewOffsetY + 1.2,
+                hb.z,
+              );
+              cameraGoalPosRef.current = new THREE.Vector3(
+                hb.x - (span * 0.95 + 13),
+                nextEntry.baseY + viewOffsetY + (span * 1.15 + 15),
+                hb.z + (span * 1.05 + 14),
+              );
+            }
+          }
+        } else {
+          controls.minDistance = 12;
+          controls.maxDistance = 560;
+          if (inPlayMode) {
+            interiorZoomDistTarget = 34.0;
+          }
+        }
+        lastActiveInteriorId = activeInteriorId;
+        lastViewedFloor = activeViewedFloor;
+      }
+
+      if (activeInteriorId === 'bldg_setup_cabin' && localPlayer) {
+        const cabinEntry = buildingInteriorMap.get('bldg_setup_cabin');
+        cabinEntry?.visual?.setCabinDoorReady?.(canExitSetupCabin(localPlayer));
+      }
+
+      // Sync 36 Articulated Citizens (outside OR inside active cutaway building & level!)
       for (let idx = 0; idx < s.npcs.length; idx++) {
         const npc = s.npcs[idx];
         const nv = npcVisuals.get(npc.id);
         if (!nv) continue;
         const isSelfInFpv = !inPlayMode && fpvActive && sel?.type === 'npc' && sel.id === npc.id;
+        const npcFloor = npc.insideFloor ?? 0;
+        const hiddenIndoors =
+          npc.state === 'inside_building' &&
+          (npc.insideBuildingId !== activeInteriorId ||
+            !isIndoorFloorVisible(activeViewedFloor, npcFloor));
         if (
           npc.state === 'riding_bus' ||
-          npc.state === 'inside_building' ||
+          hiddenIndoors ||
           npc.state === 'driving_car' ||
           npc.state === 'riding_bike' ||
           isSelfInFpv
@@ -3206,7 +3660,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           continue;
         }
         nv.rig.root.visible = true;
-        const groundY = getTerrainHeightAt(npc.x, npc.z);
+        const indoorEntry =
+          npc.state === 'inside_building' && npc.insideBuildingId
+            ? buildingInteriorMap.get(npc.insideBuildingId)
+            : undefined;
+        const groundY = indoorEntry
+          ? indoorEntry.baseY + 0.35 + getIndoorFloorOffsetY(activeViewedFloor, npcFloor)
+          : getTerrainHeightAt(npc.x, npc.z);
 
         nv.rig.root.position.set(npc.x, groundY, npc.z);
         nv.rig.root.rotation.y = npc.facing;
@@ -3237,7 +3697,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
               : 0;
       }
 
-      // Sync Play Mode Human Players (with special cyan/gold crown+halo, jump & action animations!)
+      // Sync Play Mode Human Players (with special cyan/gold crown+halo, jump & outdoor/indoor animations!)
       for (let idx = 0; idx < s.players.length; idx++) {
         const p = s.players[idx];
         const pv = playerVisuals.get(p.playerId);
@@ -3246,19 +3706,33 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         const showArrivalCar = p.arrivalProgress > 0 && p.arrivalProgress < 0.99;
         pv.arrivalCar.visible = showArrivalCar;
         if (showArrivalCar) {
-          pv.arrivalCar.position.set(p.arrivalCarX, 0.08, p.arrivalCarZ);
+          const cos = Math.cos(p.arrivalCarAngle);
+          const sin = Math.sin(p.arrivalCarAngle);
+          const gyC = getTerrainHeightAt(p.arrivalCarX, p.arrivalCarZ);
+          const gyF = getTerrainHeightAt(p.arrivalCarX + cos * 1.5, p.arrivalCarZ + sin * 1.5);
+          const gyR = getTerrainHeightAt(p.arrivalCarX - cos * 1.5, p.arrivalCarZ - sin * 1.5);
+          const carY = Math.max(gyC, (gyF + gyR) * 0.5) + 0.045;
+          pv.arrivalCar.position.set(p.arrivalCarX, carY, p.arrivalCarZ);
+          pv.arrivalCar.rotation.order = 'YXZ';
           pv.arrivalCar.rotation.y = -p.arrivalCarAngle;
+          pv.arrivalCar.rotation.z = Math.atan2(gyF - gyR, 3.0);
         }
 
         const isSelfInFpv =
           fpvActive &&
           ((inPlayMode && p.playerId === localPlayerIdRef.current) ||
             (!inPlayMode && sel?.type === 'player' && sel.id === p.playerId));
+        const pFloor = p.insideFloor ?? 0;
+        const hiddenIndoors =
+          p.activity === 'inside_building' &&
+          ((p.activityTargetId === 'bldg_setup_cabin' && p.playerId !== localPlayerIdRef.current) ||
+            p.activityTargetId !== activeInteriorId ||
+            !isIndoorFloorVisible(activeViewedFloor, pFloor));
 
         if (
           p.activity === 'arriving_car' ||
           p.activity === 'riding_bus' ||
-          p.activity === 'inside_building' ||
+          hiddenIndoors ||
           p.activity === 'driving_car' ||
           p.activity === 'riding_bike' ||
           isSelfInFpv
@@ -3269,7 +3743,13 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         }
 
         pv.rig.root.visible = true;
-        const groundY = getTerrainHeightAt(p.x, p.z);
+        const indoorEntry =
+          p.activity === 'inside_building' && p.activityTargetId
+            ? buildingInteriorMap.get(p.activityTargetId)
+            : undefined;
+        const groundY = indoorEntry
+          ? indoorEntry.baseY + 0.35 + getIndoorFloorOffsetY(activeViewedFloor, pFloor)
+          : getTerrainHeightAt(p.x, p.z);
         const jumpOffset = p.jumpY || 0;
         pv.rig.root.position.set(p.x, groundY + jumpOffset, p.z);
         pv.rig.root.rotation.y = p.facing;
@@ -3283,29 +3763,108 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           pv.rig.playerCrownGroup.children[3].position.y = 2.48 + Math.sin(elapsedSec * 3.2) * 0.08;
         }
 
+        // Sync right-hand held prop socket (God Mode build props, coffee mug, or golden dumpling)
+        const desiredHoldKey =
+          p.godModeActive && p.heldBuildItem
+            ? `build:${p.heldBuildItem}`
+            : p.activity === 'drinking_coffee'
+              ? 'coffee_cup'
+              : p.activity === 'eating_dumpling'
+                ? 'golden_dumpling'
+                : '';
+        if (pv.lastHeldKey !== desiredHoldKey) {
+          pv.lastHeldKey = desiredHoldKey;
+          while (pv.rig.heldItemSocket.children.length > 0) {
+            const oldChild = pv.rig.heldItemSocket.children[0];
+            pv.rig.heldItemSocket.remove(oldChild);
+          }
+          if (desiredHoldKey.startsWith('build:') && p.heldBuildItem) {
+            const propGroup = buildPlacedPropMesh(p.heldBuildItem, textures);
+            propGroup.scale.setScalar(0.22);
+            propGroup.position.set(0, -0.05, 0.14);
+            pv.rig.heldItemSocket.add(propGroup);
+          } else if (desiredHoldKey === 'coffee_cup') {
+            const mug = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.065, 0.055, 0.13, 10),
+              new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 }),
+            );
+            mug.position.set(0, -0.04, 0.06);
+            pv.rig.heldItemSocket.add(mug);
+          } else if (desiredHoldKey === 'golden_dumpling') {
+            const dump = new THREE.Mesh(
+              new THREE.SphereGeometry(0.11, 10, 8),
+              new THREE.MeshStandardMaterial({
+                color: 0xfde047,
+                emissive: 0xf59e0b,
+                emissiveIntensity: 0.4,
+                roughness: 0.3,
+              }),
+            );
+            dump.scale.set(1.1, 0.8, 1.1);
+            dump.position.set(0, -0.03, 0.07);
+            pv.rig.heldItemSocket.add(dump);
+          }
+        }
+
         const isMoving =
-          (p.activity === 'walking' || p.activity === 'npc_takeover') &&
+          (p.activity === 'walking' || p.activity === 'npc_takeover' || p.activity === 'inside_building') &&
           (Math.abs(p.vx) > 0.05 || Math.abs(p.vz) > 0.05);
         const swing = isMoving ? Math.sin(p.walkDist * 3.1) * 0.55 : 0;
 
-        if (jumpOffset > 0.08) {
+        if (jumpOffset > 0.08 && p.isFlying) {
+          pv.rig.leftLeg.rotation.x = 0.2;
+          pv.rig.rightLeg.rotation.x = -0.15;
+          pv.rig.leftArm.rotation.x = -0.45;
+          pv.rig.rightArm.rotation.x = p.heldBuildItem ? -0.78 : -0.45;
+          pv.rig.bodyGroup.position.y = Math.sin(elapsedSec * 3.0) * 0.05;
+        } else if (jumpOffset > 0.08) {
           pv.rig.leftLeg.rotation.x = 0.45;
           pv.rig.rightLeg.rotation.x = -0.35;
           pv.rig.leftArm.rotation.x = -0.75;
           pv.rig.rightArm.rotation.x = -0.75;
           pv.rig.bodyGroup.position.y = 0.04;
-        } else if (p.activity === 'sitting') {
+        } else if (
+          p.activity === 'sitting' ||
+          (p.activity === 'inside_building' && (p.indoorAction === 'sitting' || p.indoorAction === 'lounge'))
+        ) {
           pv.rig.leftLeg.rotation.x = -1.25;
           pv.rig.rightLeg.rotation.x = -1.25;
           pv.rig.leftArm.rotation.x = -0.3;
           pv.rig.rightArm.rotation.x = -0.3;
           pv.rig.bodyGroup.position.y = -0.25;
-        } else if (p.activity === 'drinking_coffee' || p.activity === 'using_vending') {
+        } else if (
+          p.activity === 'inside_building' &&
+          !isMoving &&
+          p.indoorAction === 'workout'
+        ) {
+          const runSwing = Math.sin(elapsedSec * 12) * 0.72;
+          pv.rig.leftLeg.rotation.x = runSwing;
+          pv.rig.rightLeg.rotation.x = -runSwing;
+          pv.rig.leftArm.rotation.x = -runSwing * 0.8;
+          pv.rig.rightArm.rotation.x = runSwing * 0.8;
+          pv.rig.bodyGroup.position.y = Math.abs(Math.sin(elapsedSec * 12)) * 0.08;
+        } else if (
+          p.activity === 'inside_building' &&
+          !isMoving &&
+          (p.indoorAction === 'studying' || p.indoorAction === 'lab' || p.indoorAction === 'sim_bridge')
+        ) {
           pv.rig.leftLeg.rotation.x = 0;
           pv.rig.rightLeg.rotation.x = 0;
-          pv.rig.leftArm.rotation.x = 0.1;
-          pv.rig.rightArm.rotation.x = -1.45 + Math.sin(elapsedSec * 7.0) * 0.28;
+          pv.rig.leftArm.rotation.x = -0.85 + Math.sin(elapsedSec * 5.2) * 0.16;
+          pv.rig.rightArm.rotation.x = -0.85 + Math.cos(elapsedSec * 5.2) * 0.16;
           pv.rig.bodyGroup.position.y = 0;
+        } else if (
+          p.activity === 'drinking_coffee' ||
+          p.activity === 'using_vending' ||
+          p.activity === 'eating_dumpling' ||
+          (p.activity === 'inside_building' && !isMoving && (p.indoorAction === 'coffee' || p.indoorAction === 'eating'))
+        ) {
+          pv.rig.leftLeg.rotation.x = 0;
+          pv.rig.rightLeg.rotation.x = 0;
+          pv.rig.leftArm.rotation.x = p.activity === 'eating_dumpling' ? -1.15 + Math.cos(elapsedSec * 8.0) * 0.28 : 0.1;
+          pv.rig.rightArm.rotation.x = -1.45 + Math.sin(elapsedSec * 7.5) * 0.32;
+          pv.rig.bodyGroup.position.y =
+            p.activity === 'eating_dumpling' ? Math.abs(Math.sin(elapsedSec * 6.5)) * 0.12 : 0;
         } else if (p.activity === 'playing_ping_pong') {
           pv.rig.leftLeg.rotation.x = 0.18;
           pv.rig.rightLeg.rotation.x = -0.18;
@@ -3316,8 +3875,33 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           pv.rig.leftLeg.rotation.x = swing;
           pv.rig.rightLeg.rotation.x = -swing;
           pv.rig.leftArm.rotation.x = -swing * 0.75;
-          pv.rig.rightArm.rotation.x = swing * 0.75;
+          pv.rig.rightArm.rotation.x =
+            p.godModeActive && p.heldBuildItem ? -0.62 + swing * 0.25 : swing * 0.75;
           pv.rig.bodyGroup.position.y = isMoving ? Math.abs(Math.sin(p.walkDist * 6.2)) * 0.06 : 0;
+        }
+
+        if ((p.placeSwingTimer ?? 0) > 0) {
+          pv.rig.rightArm.rotation.x = -1.45 + Math.sin((p.placeSwingTimer ?? 0) * 14) * 0.72;
+        }
+      }
+
+      // Animate Mystic Golden Creator Dumpling Shrine on the ridge
+      if (deletedEntityCheck(s, 'creator_dumpling')) {
+        creatorDumpling.group.visible = false;
+      } else {
+        creatorDumpling.group.visible = true;
+        creatorDumpling.dumplingBody.position.y = 1.56 + Math.sin(elapsedSec * 2.5) * 0.14;
+        creatorDumpling.dumplingBody.rotation.y = elapsedSec * 1.1;
+        creatorDumpling.auraRing.rotation.z = elapsedSec * 0.9;
+        creatorDumpling.auraRing.scale.setScalar(1 + Math.sin(elapsedSec * 3.2) * 0.08);
+        for (const sw of creatorDumpling.steamWisps) {
+          const cycle = (elapsedSec * 0.65 + sw.phase) % 1;
+          sw.mesh.position.set(
+            sw.baseX + Math.sin(elapsedSec * 2 + sw.phase) * 0.08,
+            1.92 + cycle * 1.15,
+            sw.baseZ + Math.cos(elapsedSec * 1.7 + sw.phase) * 0.08,
+          );
+          sw.mesh.scale.setScalar(1.0 - cycle * 0.55);
         }
       }
 
@@ -3329,10 +3913,10 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           ONE: THREE.TOUCH.ROTATE,
           TWO: THREE.TOUCH.DOLLY_PAN,
         };
-        controls.target.set(localPlayer.x, 1.3, localPlayer.z);
-        camera.position.set(localPlayer.x - 26, 20, localPlayer.z + 28);
+        prevPlayFollowTarget = null;
       } else if (!inPlayMode && wasPlayMode) {
         wasPlayMode = false;
+        prevPlayFollowTarget = null;
         controls.enablePan = true;
         controls.touches = {
           ONE: THREE.TOUCH.PAN,
@@ -3348,6 +3932,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         camera.position.set(Math.cos(baseAngle) * dist, 215, -Math.sin(baseAngle) * dist);
         controls.target.set(0, -6, 6);
       } else if (fpvActive) {
+        prevPlayFollowTarget = null;
         const subjectKey = inPlayMode && localPlayer ? `p:${localPlayer.playerId}` : sel ? `${sel.type}:${sel.id}` : '';
         if (!savedIsoCam) {
           savedIsoCam = {
@@ -3367,16 +3952,24 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         if (inPlayMode && localPlayer) {
           ex = localPlayer.x;
           ez = localPlayer.z;
-          const gy = getTerrainHeightAt(ex, ez);
+          const indoorEntry =
+            localPlayer.activity === 'inside_building' && localPlayer.activityTargetId
+              ? buildingInteriorMap.get(localPlayer.activityTargetId)
+              : undefined;
+          const gy = indoorEntry
+            ? indoorEntry.baseY +
+              0.35 +
+              getIndoorFloorOffsetY(activeViewedFloor, localPlayer.insideFloor ?? 0)
+            : getTerrainHeightAt(ex, ez);
           const bob =
-            localPlayer.activity === 'walking'
+            localPlayer.activity === 'walking' || localPlayer.activity === 'inside_building'
               ? Math.abs(Math.sin(localPlayer.walkDist * 6.2)) * 0.03
               : 0;
           ey =
             localPlayer.activity === 'riding_bus'
-              ? 2.4
+              ? gy + 2.4
               : localPlayer.activity === 'driving_car' || localPlayer.activity === 'arriving_car'
-                ? 1.35
+                ? gy + 1.35
                 : gy + (localPlayer.jumpY || 0) + 1.64 + bob;
           const faceX =
             localPlayer.activity === 'arriving_car'
@@ -3392,12 +3985,20 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           if (targetNpc) {
             ex = targetNpc.x;
             ez = targetNpc.z;
-            const gy = getTerrainHeightAt(ex, ez);
+            const npcIndoor =
+              targetNpc.state === 'inside_building' && targetNpc.insideBuildingId
+                ? buildingInteriorMap.get(targetNpc.insideBuildingId)
+                : undefined;
+            const gy = npcIndoor
+              ? npcIndoor.baseY +
+                0.35 +
+                getIndoorFloorOffsetY(activeViewedFloor, targetNpc.insideFloor ?? 0)
+              : getTerrainHeightAt(ex, ez);
             ey =
               targetNpc.state === 'riding_bus'
-                ? 2.35
+                ? gy + 2.35
                 : targetNpc.state === 'driving_car'
-                  ? 1.28
+                  ? gy + 1.28
                   : gy + 1.62;
             defaultYaw = Math.atan2(-Math.sin(targetNpc.facing), -Math.cos(targetNpc.facing));
           }
@@ -3408,7 +4009,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
             const dz = Math.sin(b.angle);
             ex = b.x + dx * 4.5;
             ez = b.z + dz * 4.5;
-            ey = 2.4;
+            ey = getTerrainHeightAt(ex, ez) + 2.4;
             defaultYaw = Math.atan2(-dx, -dz);
           }
         } else if (sel?.type === 'car') {
@@ -3418,7 +4019,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
             const dz = Math.sin(c.angle);
             ex = c.x + dx * 1.0;
             ez = c.z + dz * 1.0;
-            ey = 1.34;
+            ey = getTerrainHeightAt(ex, ez) + 1.34;
             defaultYaw = Math.atan2(-dx, -dz);
           }
         } else if (sel?.type === 'bike') {
@@ -3428,7 +4029,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
             const dz = Math.sin(bk.angle);
             ex = bk.x;
             ez = bk.z;
-            ey = 1.72;
+            ey = getTerrainHeightAt(ex, ez) + 1.72;
             defaultYaw = Math.atan2(-dx, -dz);
           }
         }
@@ -3437,7 +4038,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           lastFpvSubjectKey = subjectKey;
           fpvYaw = defaultYaw;
           fpvPitch = -0.05;
-        } else if (!fpvLookActive && !(inPlayMode && localPlayer?.activity === 'walking')) {
+        } else if (!fpvLookActive && !isPointerLocked && !(inPlayMode && localPlayer?.activity === 'walking')) {
           // Gently steer camera forward inside moving cars/buses/NPCs unless user is looking around manually
           let dYaw = defaultYaw - fpvYaw;
           while (dYaw > Math.PI) dYaw -= Math.PI * 2;
@@ -3470,26 +4071,92 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           camera.fov = 28;
           camera.updateProjectionMatrix();
         }
-        if (!draggingRef) {
+        if (!draggingRef && !(inPlayMode && isPointerLocked)) {
           controls.enabled = true;
+        } else {
+          controls.enabled = false;
         }
         controls.enablePan = !inPlayMode;
 
-        // Play Mode: Camera ALWAYS follows the human player!
+        // Play Mode: Camera follows human player smoothly in exact 1:1 lockstep with movement delta (zero OrbitControls fighting!)
         if (inPlayMode && localPlayer) {
-          const gy = getTerrainHeightAt(localPlayer.x, localPlayer.z);
-          const dx = localPlayer.x - controls.target.x;
-          const dy = gy + 1.25 - controls.target.y;
-          const dz = localPlayer.z - controls.target.z;
-          const alpha = 1 - Math.exp(-8.5 * dt);
-          controls.target.x += dx * alpha;
-          controls.target.y += dy * alpha;
-          controls.target.z += dz * alpha;
-          camera.position.x += dx * alpha;
-          camera.position.y += dy * alpha;
-          camera.position.z += dz * alpha;
-        } else if (followRef.current && sel) {
-          // Creator Mode: Follow Selected NPC, Bus, Car, Bike, or Player
+          const indoorEntry =
+            localPlayer.activity === 'inside_building' && localPlayer.activityTargetId
+              ? buildingInteriorMap.get(localPlayer.activityTargetId)
+              : undefined;
+          const gy = indoorEntry
+            ? indoorEntry.baseY +
+              0.35 +
+              getIndoorFloorOffsetY(activeViewedFloor, localPlayer.insideFloor ?? 0)
+            : getTerrainHeightAt(localPlayer.x, localPlayer.z);
+          const targetX = localPlayer.x;
+          const targetY = gy + 1.25 + (localPlayer.jumpY || 0) * (localPlayer.isFlying ? 0.85 : 0.35);
+          const targetZ = localPlayer.z;
+          if (!prevPlayFollowTarget) {
+            const snapDist = interiorZoomDistTarget ?? 34;
+            tpvDist = snapDist;
+            controls.target.set(targetX, targetY, targetZ);
+            const sinPhi = Math.sin(tpvPhi);
+            camera.position.set(
+              targetX + snapDist * sinPhi * Math.sin(tpvTheta),
+              targetY + snapDist * Math.cos(tpvPhi),
+              targetZ + snapDist * sinPhi * Math.cos(tpvTheta),
+            );
+            camera.lookAt(controls.target);
+            interiorZoomDistTarget = null;
+            prevPlayFollowTarget = { x: targetX, y: targetY, z: targetZ };
+          } else {
+            const stepDx = targetX - prevPlayFollowTarget.x;
+            const stepDy = targetY - prevPlayFollowTarget.y;
+            const stepDz = targetZ - prevPlayFollowTarget.z;
+            controls.target.x += stepDx;
+            controls.target.y += stepDy;
+            controls.target.z += stepDz;
+            camera.position.x += stepDx;
+            camera.position.y += stepDy;
+            camera.position.z += stepDz;
+            prevPlayFollowTarget.x = targetX;
+            prevPlayFollowTarget.y = targetY;
+            prevPlayFollowTarget.z = targetZ;
+          }
+
+          // Smooth seamless zoom-in when entering building (zero loading screens!) or back out on exit
+          if (interiorZoomDistTarget !== null) {
+            if (isPointerLocked) {
+              tpvDist = THREE.MathUtils.damp(tpvDist, interiorZoomDistTarget, 5.2, dt);
+              if (Math.abs(tpvDist - interiorZoomDistTarget) < 0.35) {
+                interiorZoomDistTarget = null;
+              }
+            } else {
+              const curVec = _v3.subVectors(camera.position, controls.target);
+              const curDist = Math.max(2, curVec.length());
+              const nextDist = THREE.MathUtils.damp(curDist, interiorZoomDistTarget, 5.2, dt);
+              curVec.normalize().multiplyScalar(nextDist);
+              camera.position.copy(controls.target).add(curVec);
+              if (Math.abs(nextDist - interiorZoomDistTarget) < 0.35) {
+                interiorZoomDistTarget = null;
+              }
+            }
+          }
+
+          if (isPointerLocked) {
+            const sinPhi = Math.sin(tpvPhi);
+            camera.position.set(
+              controls.target.x + tpvDist * sinPhi * Math.sin(tpvTheta),
+              controls.target.y + tpvDist * Math.cos(tpvPhi),
+              controls.target.z + tpvDist * sinPhi * Math.cos(tpvTheta),
+            );
+            camera.lookAt(controls.target);
+          } else {
+            syncTpvSphericalFromCamera();
+          }
+        } else if (
+          followRef.current &&
+          sel &&
+          Math.abs(playerInputRef.current.moveX) <= 0.01 &&
+          Math.abs(playerInputRef.current.moveZ) <= 0.01
+        ) {
+          // Creator Mode: Follow Selected NPC, Bus, Car, Bike, or Player (paused while user pans with WASD)
           let fx: number | null = null;
           let fz: number | null = null;
           if (sel.type === 'npc') {
@@ -3534,14 +4201,48 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           }
         }
 
+        // Creator Mode: Desktop WASD / Arrow horizontal camera pan (camera-relative XZ plane)
+        if (isPlayingRef.current && !inPlayMode && !modalOpenRef.current) {
+          const inp = playerInputRef.current;
+          if (Math.abs(inp.moveX) > 0.01 || Math.abs(inp.moveZ) > 0.01) {
+            cameraGoalPosRef.current = null;
+            cameraGoalTargetRef.current = null;
+            const fwd = new THREE.Vector3(
+              controls.target.x - camera.position.x,
+              0,
+              controls.target.z - camera.position.z,
+            );
+            if (fwd.lengthSq() > 1e-4) fwd.normalize();
+            else fwd.set(0, 0, -1);
+            const rightX = -fwd.z;
+            const rightZ = fwd.x;
+            const distScale = Math.max(
+              0.55,
+              Math.min(2.4, camera.position.distanceTo(controls.target) / 85),
+            );
+            const panSpeed = (inp.sprint ? 78 : 42) * distScale * dt;
+            const panX = (fwd.x * inp.moveZ + rightX * inp.moveX) * panSpeed;
+            const panZ = (fwd.z * inp.moveZ + rightZ * inp.moveX) * panSpeed;
+            const nextTx = Math.max(-135, Math.min(135, controls.target.x + panX));
+            const nextTz = Math.max(-135, Math.min(135, controls.target.z + panZ));
+            const appliedDx = nextTx - controls.target.x;
+            const appliedDz = nextTz - controls.target.z;
+            controls.target.x = nextTx;
+            controls.target.z = nextTz;
+            camera.position.x += appliedDx;
+            camera.position.z += appliedDz;
+          }
+        }
+
         // Smooth preset glide (Creator Mode only)
         if (!inPlayMode && cameraGoalPosRef.current && cameraGoalTargetRef.current) {
-          camera.position.x = THREE.MathUtils.damp(camera.position.x, cameraGoalPosRef.current.x, 4.5, dt);
-          camera.position.y = THREE.MathUtils.damp(camera.position.y, cameraGoalPosRef.current.y, 4.5, dt);
-          camera.position.z = THREE.MathUtils.damp(camera.position.z, cameraGoalPosRef.current.z, 4.5, dt);
-          controls.target.x = THREE.MathUtils.damp(controls.target.x, cameraGoalTargetRef.current.x, 4.5, dt);
-          controls.target.y = THREE.MathUtils.damp(controls.target.y, cameraGoalTargetRef.current.y, 4.5, dt);
-          controls.target.z = THREE.MathUtils.damp(controls.target.z, cameraGoalTargetRef.current.z, 4.5, dt);
+          const dampRate = peekBuildingIdRef.current ? 7.5 : 4.5;
+          camera.position.x = THREE.MathUtils.damp(camera.position.x, cameraGoalPosRef.current.x, dampRate, dt);
+          camera.position.y = THREE.MathUtils.damp(camera.position.y, cameraGoalPosRef.current.y, dampRate, dt);
+          camera.position.z = THREE.MathUtils.damp(camera.position.z, cameraGoalPosRef.current.z, dampRate, dt);
+          controls.target.x = THREE.MathUtils.damp(controls.target.x, cameraGoalTargetRef.current.x, dampRate, dt);
+          controls.target.y = THREE.MathUtils.damp(controls.target.y, cameraGoalTargetRef.current.y, dampRate, dt);
+          controls.target.z = THREE.MathUtils.damp(controls.target.z, cameraGoalTargetRef.current.z, dampRate, dt);
           if (
             camera.position.distanceTo(cameraGoalPosRef.current) < 0.6 &&
             controls.target.distanceTo(cameraGoalTargetRef.current) < 0.4
@@ -3555,8 +4256,10 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         controls.target.z = Math.max(-140, Math.min(140, controls.target.z));
       }
 
-      // Sync Minimal 3D Selection Highlight (simple ring below + soft translucent box only!)
-      if (!sel || fpvActive || inPlayMode) {
+      // Sync Minimal 3D Selection Highlight (Creator Mode AND 3rd-person Play Mode!)
+      const isSelectingOwnPlayAvatar =
+        inPlayMode && sel?.type === 'player' && sel.id === localPlayerIdRef.current;
+      if (!sel || fpvActive || isSelectingOwnPlayAvatar) {
         selectionHighlightGroup.visible = false;
       } else {
         const pulse = 1 + Math.sin(elapsedSec * 3.8) * 0.04;
@@ -3567,13 +4270,23 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           if (
             targetNpc &&
             targetNpc.state !== 'riding_bus' &&
-            targetNpc.state !== 'inside_building' &&
+            (targetNpc.state !== 'inside_building' ||
+              (targetNpc.insideBuildingId === activeInteriorId &&
+                isIndoorFloorVisible(activeViewedFloor, targetNpc.insideFloor ?? 0))) &&
             targetNpc.state !== 'driving_car'
           ) {
-            const gy = getTerrainHeightAt(targetNpc.x, targetNpc.z);
+            const npcIndoor =
+              targetNpc.state === 'inside_building' && targetNpc.insideBuildingId
+                ? buildingInteriorMap.get(targetNpc.insideBuildingId)
+                : undefined;
+            const gy = npcIndoor
+              ? npcIndoor.baseY +
+                0.35 +
+                getIndoorFloorOffsetY(activeViewedFloor, targetNpc.insideFloor ?? 0)
+              : getTerrainHeightAt(targetNpc.x, targetNpc.z);
             showHighlight = true;
             selectionHighlightGroup.position.set(targetNpc.x, gy, targetNpc.z);
-            selectionHighlightGroup.rotation.y = 0;
+            selectionHighlightGroup.rotation.set(0, 0, 0);
             selBoxAura.visible = false;
             selWireMesh.visible = false;
             selCylAura.visible = true;
@@ -3585,11 +4298,24 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
           }
         } else if (sel.type === 'player') {
           const targetP = s.players.find((p) => p.playerId === sel.id);
-          if (targetP) {
-            const gy = getTerrainHeightAt(targetP.x, targetP.z);
+          if (
+            targetP &&
+            (targetP.activity !== 'inside_building' ||
+              (targetP.activityTargetId === activeInteriorId &&
+                isIndoorFloorVisible(activeViewedFloor, targetP.insideFloor ?? 0)))
+          ) {
+            const pIndoor =
+              targetP.activity === 'inside_building' && targetP.activityTargetId
+                ? buildingInteriorMap.get(targetP.activityTargetId)
+                : undefined;
+            const gy = pIndoor
+              ? pIndoor.baseY +
+                0.35 +
+                getIndoorFloorOffsetY(activeViewedFloor, targetP.insideFloor ?? 0)
+              : getTerrainHeightAt(targetP.x, targetP.z);
             showHighlight = true;
             selectionHighlightGroup.position.set(targetP.x, gy, targetP.z);
-            selectionHighlightGroup.rotation.y = 0;
+            selectionHighlightGroup.rotation.set(0, 0, 0);
             selBoxAura.visible = false;
             selWireMesh.visible = false;
             selCylAura.visible = true;
@@ -3602,9 +4328,15 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         } else if (sel.type === 'bus') {
           const targetBus = s.buses.find((b) => b.id === sel.id);
           if (targetBus) {
+            const cos = Math.cos(targetBus.angle);
+            const sin = Math.sin(targetBus.angle);
+            const gyC = getTerrainHeightAt(targetBus.x, targetBus.z);
+            const gyF = getTerrainHeightAt(targetBus.x + cos * 3.6, targetBus.z + sin * 3.6);
+            const gyR = getTerrainHeightAt(targetBus.x - cos * 3.6, targetBus.z - sin * 3.6);
+            const roadY = Math.max(gyC, (gyF + gyR) * 0.5) + 0.045;
             showHighlight = true;
-            selectionHighlightGroup.position.set(targetBus.x, 0.08, targetBus.z);
-            selectionHighlightGroup.rotation.y = -targetBus.angle;
+            selectionHighlightGroup.position.set(targetBus.x, roadY, targetBus.z);
+            selectionHighlightGroup.rotation.set(0, -targetBus.angle, Math.atan2(gyF - gyR, 7.2), 'YXZ');
             selCylAura.visible = false;
             selRingMesh.visible = true;
             selRingMesh.scale.setScalar(6.5 * pulse);
@@ -3619,9 +4351,15 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         } else if (sel.type === 'car') {
           const targetCar = s.cars.find((c) => c.id === sel.id);
           if (targetCar) {
+            const cos = Math.cos(targetCar.angle);
+            const sin = Math.sin(targetCar.angle);
+            const gyC = getTerrainHeightAt(targetCar.x, targetCar.z);
+            const gyF = getTerrainHeightAt(targetCar.x + cos * 1.5, targetCar.z + sin * 1.5);
+            const gyR = getTerrainHeightAt(targetCar.x - cos * 1.5, targetCar.z - sin * 1.5);
+            const roadY = Math.max(gyC, (gyF + gyR) * 0.5) + 0.045;
             showHighlight = true;
-            selectionHighlightGroup.position.set(targetCar.x, 0.08, targetCar.z);
-            selectionHighlightGroup.rotation.y = -targetCar.angle;
+            selectionHighlightGroup.position.set(targetCar.x, roadY, targetCar.z);
+            selectionHighlightGroup.rotation.set(0, -targetCar.angle, Math.atan2(gyF - gyR, 3.0), 'YXZ');
             selCylAura.visible = false;
             selRingMesh.visible = true;
             selRingMesh.scale.setScalar(2.6 * pulse);
@@ -3636,9 +4374,15 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         } else if (sel.type === 'bike') {
           const targetBike = s.bikes.find((bk) => bk.id === sel.id);
           if (targetBike) {
+            const cos = Math.cos(targetBike.angle);
+            const sin = Math.sin(targetBike.angle);
+            const gyC = getTerrainHeightAt(targetBike.x, targetBike.z);
+            const gyF = getTerrainHeightAt(targetBike.x + cos * 0.58, targetBike.z + sin * 0.58);
+            const gyR = getTerrainHeightAt(targetBike.x - cos * 0.58, targetBike.z - sin * 0.58);
+            const roadY = Math.max(gyC, (gyF + gyR) * 0.5) + 0.045;
             showHighlight = true;
-            selectionHighlightGroup.position.set(targetBike.x, 0.06, targetBike.z);
-            selectionHighlightGroup.rotation.y = -targetBike.angle;
+            selectionHighlightGroup.position.set(targetBike.x, roadY, targetBike.z);
+            selectionHighlightGroup.rotation.set(0, -targetBike.angle, Math.atan2(gyF - gyR, 1.16), 'YXZ');
             selBoxAura.visible = false;
             selWireMesh.visible = false;
             selCylAura.visible = true;
@@ -3655,7 +4399,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
             const rotY = hb.id.startsWith('build_') ? hb.angle : -hb.angle;
             showHighlight = true;
             selectionHighlightGroup.position.set(hb.x, gy, hb.z);
-            selectionHighlightGroup.rotation.y = rotY;
+            selectionHighlightGroup.rotation.set(0, rotY, 0);
             if (hb.shape === 'circle') {
               const r = Math.max(1.0, hb.radius + 0.25);
               selBoxAura.visible = false;
@@ -3687,7 +4431,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         selectionHighlightGroup.visible = showHighlight;
       }
 
-      if (!fpvActive) {
+      if (!fpvActive && !(inPlayMode && isPointerLocked)) {
         controls.update();
       }
       shadowFrameCounter++;
@@ -3706,6 +4450,12 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       if (hudSyncAccum >= 0.25) {
         hudSyncAccum = 0;
         onHudTickRef.current();
+      }
+
+      // High-frequency 20Hz player movement sync tick for smooth WebSocket multiplayer
+      playerNetAccum += dt;
+      if (playerNetAccum >= 0.05) {
+        playerNetAccum = 0;
         if (inPlayMode) {
           onPlayerSyncTickRef.current?.();
         }
@@ -3727,10 +4477,19 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       ro.disconnect();
+      document.removeEventListener('pointerlockchange', handlePointerLockChange);
+      if (document.pointerLockElement === renderer.domElement) {
+        try {
+          document.exitPointerLock?.();
+        } catch {
+          // ignore
+        }
+      }
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', clearPendingHold);
+      renderer.domElement.removeEventListener('wheel', onWheelLockZoom);
+      window.removeEventListener('pointercancel', onPointerCancel);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
       scene.traverse((obj) => {
@@ -3755,7 +4514,7 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
       <div
         ref={mountRef}
         data-testid="campus-webgl-mount"
-        className={`w-full h-full ${
+        className={`w-full h-full touch-none select-none ${
           buildTool || demolishMode
             ? 'cursor-crosshair'
             : moveMode

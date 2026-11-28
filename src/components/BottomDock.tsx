@@ -1,9 +1,15 @@
 import React, { useState } from 'react';
 import { Hammer, Move, RotateCw, Sparkles, Trash2, X } from 'lucide-react';
 import { BUILD_CATEGORIES, BUILD_CATALOG } from '../sim/buildCatalog';
-import type { BuiltItemCategory, BuiltItemType, CampusEventType } from '../sim/types';
+import type {
+  BuiltItemCategory,
+  BuiltItemType,
+  CampusEventType,
+  HumanChatEntry,
+} from '../sim/types';
 import type { CampusThemeTokens } from '../theme';
 import { BuildItemThumbnail } from './BuildItemThumbnail';
+import { CampusChatBox } from './CampusChatBox';
 
 interface BottomDockProps {
   activeEvent: CampusEventType;
@@ -17,6 +23,9 @@ interface BottomDockProps {
   buildRotationDeg: number;
   onRotateBuild: () => void;
   builtCount: number;
+  chats: HumanChatEntry[];
+  onSendChat: (msg: string, audioDataUrl?: string | null, audioDurationMs?: number) => void;
+  modalBlocking?: boolean;
   themeTokens: CampusThemeTokens;
 }
 
@@ -39,6 +48,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   buildRotationDeg,
   onRotateBuild,
   builtCount,
+  chats,
+  onSendChat,
+  modalBlocking = false,
   themeTokens,
 }) => {
   const [openDrawer, setOpenDrawer] = useState<'none' | 'events' | 'build'>('none');
@@ -62,7 +74,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const categoryItems = BUILD_CATALOG.filter((item) => item.category === buildCategory);
 
   return (
-    <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-1.5 w-max max-w-[94vw]">
+    <div
+      data-testid="bottom-bar"
+      className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-1.5 w-max max-w-[95vw]"
+    >
       {/* Subtle Move Mode Hint */}
       {moveMode && openDrawer === 'none' && (
         <div
@@ -102,7 +117,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           aria-label="Campus builder palette"
           className={`pointer-events-auto rounded-2xl ${themeTokens.surface} ${themeTokens.border} ${themeTokens.shadow} ${themeTokens.ink} p-2.5 flex flex-col items-center gap-2 max-w-[94vw]`}
         >
-          {/* Micro placement hint above nested items while placing/removing */}
           {isBuildActive && (
             <div className={`text-[11px] font-bold ${themeTokens.inkMuted} ${themeTokens.surfaceAlt} ${themeTokens.border} px-2.5 py-0.5 rounded-lg`}>
               {demolishMode
@@ -111,7 +125,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             </div>
           )}
 
-          {/* Nested Items with Pictures (above categories) */}
           <div className="flex items-stretch gap-2 overflow-x-auto max-w-full pb-0.5 px-0.5">
             {categoryItems.map((item) => {
               const active = selectedBuildType === item.type;
@@ -142,7 +155,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             })}
           </div>
 
-          {/* Lowest Row inside Build Drawer: Categories + Compact Build Tools */}
           <div className="flex items-center gap-2 flex-wrap justify-center w-full pt-1.5 border-t border-current/15">
             <div
               role="tablist"
@@ -211,61 +223,75 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         </div>
       )}
 
-      {/* Minimal Categorized Bottom Menu Bar */}
-      <div className={`pointer-events-auto flex items-center gap-1.5 rounded-2xl ${themeTokens.surface} ${themeTokens.border} ${themeTokens.shadow} ${themeTokens.ink} p-1`}>
-        <button
-          type="button"
-          onClick={() => toggleDrawer('events')}
-          aria-expanded={openDrawer === 'events'}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
-            openDrawer === 'events'
-              ? themeTokens.accentPrimary
-              : `border border-transparent ${themeTokens.surfaceHover}`
-          }`}
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>Events</span>
-        </button>
+      {/* Unified Bottom Bar: Events / Move / Build + Docked Chat */}
+      <div
+        className={`pointer-events-auto flex flex-col items-center gap-1.5 rounded-2xl ${themeTokens.surface} ${themeTokens.border} ${themeTokens.shadow} ${themeTokens.ink} p-1.5`}
+      >
+        <CampusChatBox
+          chats={chats}
+          onSendChat={onSendChat}
+          modalBlocking={modalBlocking}
+          canQuickEmote={false}
+          docked
+          placeholder="Press Enter to chat from Creator Mode..."
+          themeTokens={themeTokens}
+        />
 
-        <div className={`h-4 w-px ${themeTokens.divider}`} aria-hidden="true" />
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap justify-center">
+          <button
+            type="button"
+            onClick={() => toggleDrawer('events')}
+            aria-expanded={openDrawer === 'events'}
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+              openDrawer === 'events'
+                ? themeTokens.accentPrimary
+                : `border border-transparent ${themeTokens.surfaceHover}`
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Events</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (!moveMode) {
-              setOpenDrawer('none');
-              onSelectBuildType(null);
-              if (demolishMode) onToggleDemolish();
-            }
-            onToggleMove();
-          }}
-          aria-pressed={moveMode}
-          aria-label="Toggle Move mode to drag objects and citizens"
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
-            moveMode
-              ? themeTokens.accentPrimary
-              : `border border-transparent ${themeTokens.surfaceHover}`
-          }`}
-        >
-          <Move className="w-3.5 h-3.5" />
-          <span>Move</span>
-        </button>
+          <div className={`h-4 w-px ${themeTokens.divider}`} aria-hidden="true" />
 
-        <div className={`h-4 w-px ${themeTokens.divider}`} aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => {
+              if (!moveMode) {
+                setOpenDrawer('none');
+                onSelectBuildType(null);
+                if (demolishMode) onToggleDemolish();
+              }
+              onToggleMove();
+            }}
+            aria-pressed={moveMode}
+            aria-label="Toggle Move mode to drag objects and citizens"
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+              moveMode
+                ? themeTokens.accentPrimary
+                : `border border-transparent ${themeTokens.surfaceHover}`
+            }`}
+          >
+            <Move className="w-3.5 h-3.5" />
+            <span>Move</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => toggleDrawer('build')}
-          aria-expanded={openDrawer === 'build'}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
-            openDrawer === 'build' || isBuildActive
-              ? themeTokens.accentSecondary
-              : `border border-transparent ${themeTokens.surfaceHover}`
-          }`}
-        >
-          <Hammer className="w-3.5 h-3.5" />
-          <span>Build{builtCount > 0 ? ` (${builtCount})` : ''}</span>
-        </button>
+          <div className={`h-4 w-px ${themeTokens.divider}`} aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={() => toggleDrawer('build')}
+            aria-expanded={openDrawer === 'build'}
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+              openDrawer === 'build' || isBuildActive
+                ? themeTokens.accentSecondary
+                : `border border-transparent ${themeTokens.surfaceHover}`
+            }`}
+          >
+            <Hammer className="w-3.5 h-3.5" />
+            <span>Build{builtCount > 0 ? ` (${builtCount})` : ''}</span>
+          </button>
+        </div>
       </div>
     </div>
   );

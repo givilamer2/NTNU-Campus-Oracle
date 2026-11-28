@@ -46,5 +46,21 @@ test('firestore.rules supports login-free sync with strict bounds and no blanket
   assert.match(rules, /match \/campus_inbox\/\{messageId\}/);
   assert.match(rules, /existing\(\)\.requesterUid != request\.auth\.uid/);
   assert.match(rules, /existing\(\)\.recipientUid == request\.auth\.uid/);
+  assert.match(rules, /function isAdmin\(\)/);
+  assert.match(rules, /givilamer2@gmail\.com/);
+  assert.match(rules, /'mbti'/);
+  assert.match(rules, /'eating_dumpling'/);
+  assert.match(rules, /match \/campus_usernames\/\{username\}/);
+  assert.match(rules, /allow list: if false;/);
+  assert.match(rules, /function isRootAdmin\(\)/);
+  assert.match(rules, /function isBanned\(\)/);
+  assert.match(rules, /function isValidPlayerSocialOptional\(data\)/);
+  assert.match(rules, /'knowledge'/);
+  assert.match(rules, /'nature'/);
+  assert.match(rules, /match \/campus_roles\/\{uid\}/);
+  assert.match(rules, /match \/campus_bans\/\{uid\}/);
+  assert.match(rules, /match \/campus_kicks\/\{playerId\}/);
 });
+
+
 

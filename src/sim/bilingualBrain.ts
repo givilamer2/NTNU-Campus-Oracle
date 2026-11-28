@@ -191,6 +191,10 @@ export function reactionForEntity(kind: EntityKind, _labelNo: string, seed: numb
       { no: 'Ny genser til høsten?', en: 'New sweater for autumn?' },
       { no: 'Så mange fete antrekk!', en: 'So many cool outfits!' },
     ],
+    creator_dumpling: [
+      { no: 'En magisk gyllen dumpling?!', en: 'A mystic golden dumpling?!' },
+      { no: 'Lukter guddommelig skaperkraft!', en: 'Smells like pure Creator power!' },
+    ],
     npc: [
       { no: 'Hei på deg!', en: 'Hey there!' },
       { no: 'Kaffe snart?', en: 'Coffee soon?' },

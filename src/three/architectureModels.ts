@@ -85,6 +85,42 @@ export function buildPitchedHouse(options: {
 }
 
 /**
+ * Cozy Forest Setup Cabin (Skogshytta) nestled in the north pine woods clearing.
+ */
+export function buildTimberCabinModel(textures: CampusTextureSet): THREE.Group {
+  const group = buildPitchedHouse({
+    width: 11.0,
+    depth: 9.0,
+    wallHeight: 3.6,
+    roofHeight: 2.9,
+    wallColor: 0x7c502b,
+    roofColor: 0x2f3b34,
+    textures,
+    withChimney: true,
+  });
+
+  // Front timber porch deck + warm windowpanes
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0x624024, roughness: 0.85 });
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.35, 2.2), deckMat);
+  deck.position.set(0, 0.42, 5.1);
+  deck.receiveShadow = true;
+  group.add(deck);
+
+  const winMat = new THREE.MeshStandardMaterial({
+    color: 0xfef08a,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.45,
+    roughness: 0.25,
+  });
+  for (const wx of [-3.1, 3.1]) {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.35, 0.16), winMat);
+    win.position.set(wx, 2.45, 4.55);
+    group.add(win);
+  }
+  return group;
+}
+
+/**
  * Helper to build modern multi-story academic wings (NMK, Lanternen, Teknologibygget, Sundebygget).
  */
 export function buildModernAcademicWing(options: {
@@ -304,16 +340,38 @@ export function buildEntrancePortico(
     roughness: 0.25,
   });
 
-  // Entry landing + lower step extending along +Z
-  const landing = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.24, 1.5), stepMat);
-  landing.position.set(0, 0.12, 0.55);
+  // Entry landing + 3 multi-tread granite/timber stairs + handrails extending along +Z
+  const railMat = new THREE.MeshStandardMaterial({
+    color: style === 'historic' || style === 'boathouse' ? 0x5c3d24 : 0x64748b,
+    roughness: 0.55,
+    metalness: style === 'historic' || style === 'boathouse' ? 0.1 : 0.65,
+  });
+  const landing = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.36, 1.15), stepMat);
+  landing.position.set(0, 0.18, 0.42);
   landing.receiveShadow = true;
   group.add(landing);
 
-  const lowerStep = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, 0.7), stepMat);
-  lowerStep.position.set(0, 0.06, 1.55);
+  const midStep = new THREE.Mesh(new THREE.BoxGeometry(3.65, 0.24, 0.52), stepMat);
+  midStep.position.set(0, 0.12, 1.24);
+  midStep.receiveShadow = true;
+  group.add(midStep);
+
+  const lowerStep = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.12, 0.52), stepMat);
+  lowerStep.position.set(0, 0.06, 1.76);
   lowerStep.receiveShadow = true;
   group.add(lowerStep);
+
+  // Side stair handrails + balusters
+  for (const rx of [-1.62, 1.62]) {
+    const postTop = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.92, 0.08), railMat);
+    postTop.position.set(rx, 0.8, 0.2);
+    const postBot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.08), railMat);
+    postBot.position.set(rx, 0.52, 1.88);
+    const handrail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.08, 1.85), railMat);
+    handrail.position.set(rx, 1.12, 1.04);
+    handrail.rotation.x = 0.2;
+    group.add(postTop, postBot, handrail);
+  }
 
   // Side jambs + lintel
   const doorW = style === 'ankeret' ? 2.6 : 1.9;
@@ -553,6 +611,7 @@ export interface NpcRig {
   rightLeg: THREE.Mesh;
   leftArm: THREE.Mesh;
   rightArm: THREE.Mesh;
+  heldItemSocket: THREE.Group;
   moodGroup: THREE.Group;
   moodCrystal: THREE.Mesh;
   devilGroup: THREE.Group;
@@ -699,6 +758,10 @@ export function buildNpcRig(
   rightArm.position.set(0.27, 0.94, 0);
   bodyGroup.add(rightArm);
 
+  const heldItemSocket = new THREE.Group();
+  heldItemSocket.position.set(0, -0.25, 0.1);
+  rightArm.add(heldItemSocket);
+
   if (appearance.hasBackpack) {
     const packMat = new THREE.MeshStandardMaterial({
       color: appearance.fashionStyle === 'sporty' ? appearance.accentColor : '#3f4756',
@@ -804,6 +867,7 @@ export function buildNpcRig(
     rightLeg,
     leftArm,
     rightArm,
+    heldItemSocket,
     moodGroup,
     moodCrystal,
     devilGroup,
@@ -1697,5 +1761,106 @@ export function buildStreetDetailsGroup(): THREE.Group {
 
   return group;
 }
+
+export interface CreatorDumplingVisual {
+  group: THREE.Group;
+  dumplingBody: THREE.Group;
+  auraRing: THREE.Mesh;
+  steamWisps: { mesh: THREE.Mesh; phase: number; baseX: number; baseZ: number }[];
+}
+
+export function buildCreatorDumplingModel(): CreatorDumplingVisual {
+  const group = new THREE.Group();
+
+  // Mossy stone shrine pedestal
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.82 });
+  const goldTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.25,
+    metalness: 0.55,
+    roughness: 0.3,
+  });
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.35, 0.36, 16), stoneMat);
+  base.position.y = 0.18;
+  group.add(base);
+
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.85, 0.65, 14), stoneMat);
+  pillar.position.y = 0.68;
+  group.add(pillar);
+
+  const tray = new THREE.Mesh(new THREE.CylinderGeometry(0.96, 0.82, 0.14, 18), goldTrimMat);
+  tray.position.y = 1.06;
+  group.add(tray);
+
+  // Glowing ground & hover aura ring
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+  });
+  const auraRing = new THREE.Mesh(new THREE.RingGeometry(0.76, 1.04, 28), auraMat);
+  auraRing.rotation.x = -Math.PI / 2;
+  auraRing.position.y = 1.18;
+  group.add(auraRing);
+
+  // Golden pleated Mystic Dumpling mesh
+  const dumplingBody = new THREE.Group();
+  dumplingBody.position.y = 1.56;
+
+  const doughMat = new THREE.MeshStandardMaterial({
+    color: 0xfef08a,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.42,
+    roughness: 0.32,
+  });
+  const pleatMat = new THREE.MeshStandardMaterial({
+    color: 0xfde047,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.35,
+    roughness: 0.36,
+  });
+
+  const mainBun = new THREE.Mesh(new THREE.SphereGeometry(0.54, 20, 16), doughMat);
+  mainBun.scale.set(1.12, 0.78, 1.12);
+  dumplingBody.add(mainBun);
+
+  // Sculpted radial pleats + top knot
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    const pleat = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.28, 4, 8), pleatMat);
+    pleat.position.set(Math.cos(a) * 0.24, 0.24, Math.sin(a) * 0.24);
+    pleat.rotation.z = -Math.cos(a) * 0.72;
+    pleat.rotation.x = Math.sin(a) * 0.72;
+    dumplingBody.add(pleat);
+  }
+  const topKnot = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), goldTrimMat);
+  topKnot.position.y = 0.42;
+  dumplingBody.add(topKnot);
+
+  group.add(dumplingBody);
+
+  // Floating translucent steam wisps
+  const steamWisps: { mesh: THREE.Mesh; phase: number; baseX: number; baseZ: number }[] = [];
+  const steamGeo = new THREE.SphereGeometry(0.11, 8, 8);
+  const steamMat = new THREE.MeshBasicMaterial({
+    color: 0xfef9c3,
+    transparent: true,
+    opacity: 0.55,
+  });
+  for (let i = 0; i < 5; i++) {
+    const mesh = new THREE.Mesh(steamGeo, steamMat);
+    const baseX = Math.cos(i * 1.4) * 0.22;
+    const baseZ = Math.sin(i * 1.4) * 0.22;
+    mesh.position.set(baseX, 2.0 + i * 0.24, baseZ);
+    group.add(mesh);
+    steamWisps.push({ mesh, phase: i * 1.15, baseX, baseZ });
+  }
+
+  return { group, dumplingBody, auraRing, steamWisps };
+}
+
 
 

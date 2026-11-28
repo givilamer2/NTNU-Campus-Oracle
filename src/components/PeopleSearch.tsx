@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Bike, Building2, Bus, Car, Heart, Search, User, X } from 'lucide-react';
+import { MBTI_ARCHETYPES, personalityToMbti } from '../sim/campusEngine';
 import { MOOD_TRANSLATIONS, type NpcAgent } from '../sim/types';
 import type { CampusThemeTokens } from '../theme';
 
@@ -59,12 +60,16 @@ export const PeopleSearch: React.FC<PeopleSearchProps> = ({
 
       if (!q) return true;
       const moodEn = MOOD_TRANSLATIONS[npc.mood].en.toLowerCase();
+      const mbti = npc.personality.mbti || personalityToMbti(npc.personality);
+      const mbtiTitle = MBTI_ARCHETYPES[mbti].title.toLowerCase();
       return (
         npc.name.toLowerCase().includes(q) ||
         npc.role.toLowerCase().includes(q) ||
         npc.roleNo.toLowerCase().includes(q) ||
         npc.mood.toLowerCase().includes(q) ||
         moodEn.includes(q) ||
+        mbti.toLowerCase().includes(q) ||
+        mbtiTitle.includes(q) ||
         npc.relationshipStatus.toLowerCase().includes(q) ||
         npc.gender.toLowerCase().includes(q) ||
         npc.orientation.toLowerCase().includes(q) ||
@@ -160,6 +165,7 @@ export const PeopleSearch: React.FC<PeopleSearchProps> = ({
             const moodInfo = MOOD_TRANSLATIONS[npc.mood];
             const activity = getActivityBadge(npc);
             const active = selectedNpcId === npc.id;
+            const mbti = npc.personality.mbti || personalityToMbti(npc.personality);
             return (
               <button
                 key={npc.id}
@@ -180,6 +186,9 @@ export const PeopleSearch: React.FC<PeopleSearchProps> = ({
                     />
                     <span className="text-xs font-extrabold truncate">{npc.name}</span>
                     <span className="text-[10px] font-bold opacity-75 shrink-0">{npc.age}</span>
+                    <span className="px-1 py-0.5 rounded bg-black/10 text-[9px] font-extrabold shrink-0">
+                      {mbti}
+                    </span>
                   </div>
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold opacity-85 shrink-0">
                     {activity.icon}

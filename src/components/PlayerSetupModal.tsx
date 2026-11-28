@@ -1,24 +1,37 @@
-import React, { useEffect, useState } from 'react';
-import { Car, Check, Dices, Sparkles, User, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Car, Check, Dices, Shirt, Sparkles, User, X } from 'lucide-react';
 import {
+  MBTI_ARCHETYPES,
+  MBTI_TYPES,
+  mbtiToPersonality,
+  personalityToMbti,
   randomizeAppearance,
   randomizeBioStats,
-  randomizePersonality,
+  randomizeMbti,
   randomizePlayerGoal,
   randomizePlayerStats,
 } from '../sim/campusEngine';
+import {
+  WARDROBE_CATEGORIES,
+  WARDROBE_OUTFIT_CATALOG,
+  applyOutfitToAppearance,
+  type WardrobeCategory,
+  type WardrobeOutfitPreset,
+} from '../sim/wardrobeCatalog';
 import type {
   FashionStyle,
   GenderIdentity,
   HairStyle,
   HumanPlayerProfile,
+  MbtiType,
   SexualOrientation,
 } from '../sim/types';
 import type { CampusThemeTokens } from '../theme';
+import { LiveAvatarPreview3D } from './LiveAvatarPreview3D';
 
 interface PlayerSetupModalProps {
   open: boolean;
-  mode?: 'create' | 'edit';
+  mode?: 'create' | 'edit' | 'looks' | 'diary';
   initialProfile?: HumanPlayerProfile | null;
   userDisplayName: string | null;
   themeTokens: CampusThemeTokens;
@@ -68,13 +81,17 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
 }) => {
   const [name, setName] = useState('');
   const [gender, setGender] = useState<GenderIdentity | null>(null);
+  const [outfitId, setOutfitId] = useState<string | undefined>(undefined);
+  const [outfitCategory, setOutfitCategory] = useState<'All' | WardrobeCategory>('All');
+  const [hoveredOutfit, setHoveredOutfit] = useState<WardrobeOutfitPreset | null>(null);
   const [stats, setStats] = useState(() => randomizePlayerStats('Non-binary'));
 
   useEffect(() => {
     if (!open) return;
-    if (mode === 'edit' && initialProfile) {
+    if ((mode === 'edit' || mode === 'looks' || mode === 'diary') && initialProfile) {
       setName(initialProfile.name);
       setGender(initialProfile.gender);
+      setOutfitId(initialProfile.outfitId);
       setStats({
         age: initialProfile.age,
         birthday: initialProfile.birthday,
@@ -89,9 +106,24 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
     } else if (mode === 'create') {
       setName('');
       setGender(null);
-      setStats(randomizePlayerStats('Non-binary'));
+      const starterPreset = WARDROBE_OUTFIT_CATALOG[0];
+      const base = randomizePlayerStats('Non-binary');
+      setOutfitId(starterPreset.id);
+      setStats({
+        ...base,
+        appearance: applyOutfitToAppearance(base.appearance, starterPreset),
+      });
     }
+    setHoveredOutfit(null);
   }, [initialProfile, mode, open]);
+
+  const tryOnOutfits = useMemo(
+    () =>
+      outfitCategory === 'All'
+        ? WARDROBE_OUTFIT_CATALOG
+        : WARDROBE_OUTFIT_CATALOG.filter((o) => o.category === outfitCategory),
+    [outfitCategory],
+  );
 
   if (!open) return null;
 
@@ -105,21 +137,41 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
   };
 
   const handleRandomizeAllStats = () => {
-    setStats(randomizePlayerStats(gender || 'Non-binary'));
+    const randomPreset =
+      WARDROBE_OUTFIT_CATALOG[Math.floor(Math.random() * WARDROBE_OUTFIT_CATALOG.length)];
+    const rolled = randomizePlayerStats(gender || 'Non-binary');
+    setOutfitId(randomPreset.id);
+    setStats({
+      ...rolled,
+      appearance: applyOutfitToAppearance(rolled.appearance, randomPreset),
+    });
   };
+
+  const handleEquipTryOn = (preset: WardrobeOutfitPreset) => {
+    setOutfitId(preset.id);
+    setStats((s) => ({
+      ...s,
+      appearance: applyOutfitToAppearance(s.appearance, preset),
+    }));
+  };
+
+  const isLooksOnly = mode === 'looks';
+  const isDiaryOnly = mode === 'diary';
+  const showLooksSection = mode !== 'diary';
+  const showDiarySection = mode !== 'looks';
 
   const handleConfirm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canJoin || !gender) return;
     const playerId =
-      mode === 'edit' && initialProfile
+      mode !== 'create' && initialProfile
         ? initialProfile.playerId
         : `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     onConfirm({
       playerId,
       name: trimmedName.slice(0, 48),
       gender,
-      outfitId: mode === 'edit' && initialProfile ? initialProfile.outfitId : undefined,
+      outfitId,
       ...stats,
       role: stats.role.trim() || 'Campus Student',
       roleNo: stats.roleNo.trim() || stats.role.trim() || 'NTNU-student',
@@ -130,6 +182,11 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
   };
 
   const { appearance, personality } = stats;
+  const livePreviewAppearance = hoveredOutfit
+    ? applyOutfitToAppearance(appearance, hoveredOutfit)
+    : appearance;
+  const activeOutfitPreset =
+    hoveredOutfit || WARDROBE_OUTFIT_CATALOG.find((o) => o.id === outfitId) || null;
 
   return (
     <div
@@ -147,7 +204,13 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 id="player-setup-title" className="font-display text-lg sm:text-xl font-bold leading-tight">
-                {mode === 'edit' ? 'Edit Campus Character' : 'Create Your Campus Character'}
+                {isLooksOnly
+                  ? 'Cabin Mirror · Set Your Looks'
+                  : isDiaryOnly
+                    ? 'Cabin Diary · Paper Info'
+                    : mode === 'edit'
+                      ? 'Edit Campus Character'
+                      : 'Create Your Campus Character'}
               </h2>
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${themeTokens.surfaceAlt} ${themeTokens.border}`}
@@ -157,9 +220,13 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
               </span>
             </div>
             <p className={`text-xs font-semibold ${themeTokens.inkMuted} mt-0.5`}>
-              {mode === 'edit'
-                ? 'Customize any trait, outfit color, goal, or personality anytime.'
-                : 'Customize every field or roll the dice — you will arrive by car at Ankeret Plaza!'}
+              {isLooksOnly
+                ? 'Try on outfits, hairstyles & colors live in 3D before heading out.'
+                : isDiaryOnly
+                  ? 'Write your age, birthday, role, life goal & MBTI type in the cabin diary.'
+                  : mode === 'edit'
+                    ? 'Customize any trait, outfit color, goal, or personality anytime.'
+                    : 'Customize every field or roll the dice — you will arrive by car at Ankeret Plaza!'}
             </p>
           </div>
           <button
@@ -172,65 +239,25 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
           </button>
         </div>
 
-        {/* Top Preview + Required Name & Gender */}
-        <div className={`grid grid-cols-1 sm:grid-cols-[124px_1fr] gap-3 rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-3`}>
-          {/* Live SVG Character Preview */}
-          <div className="flex flex-col items-center justify-center gap-1.5">
-            <div className={`w-24 h-28 rounded-2xl ${themeTokens.surface} ${themeTokens.border} flex items-center justify-center relative overflow-hidden`}>
-              <svg viewBox="0 0 100 120" className="w-20 h-24" aria-hidden="true">
-                <ellipse cx="50" cy="112" rx="22" ry="5" fill="rgba(0,0,0,0.16)" />
-                {appearance.hasBackpack && (
-                  <rect x="27" y="54" width="46" height="24" rx="7" fill={appearance.accentColor} opacity="0.9" />
-                )}
-                {appearance.hasSkirt ? (
-                  <>
-                    <path d="M36 78 L64 78 L69 96 L31 96 Z" fill={appearance.pantsColor} />
-                    <rect x="40" y="95" width="7" height="14" rx="3" fill={appearance.skinColor} />
-                    <rect x="53" y="95" width="7" height="14" rx="3" fill={appearance.skinColor} />
-                  </>
-                ) : (
-                  <>
-                    <rect x="38" y="76" width="10" height="33" rx="4" fill={appearance.pantsColor} />
-                    <rect x="52" y="76" width="10" height="33" rx="4" fill={appearance.pantsColor} />
-                  </>
-                )}
-                <rect x="33" y="47" width="34" height="33" rx="10" fill={appearance.jacketColor} />
-                <rect x="24" y="49" width="9" height="24" rx="4.5" fill={appearance.jacketColor} />
-                <rect x="67" y="49" width="9" height="24" rx="4.5" fill={appearance.jacketColor} />
-                {appearance.hasScarf && (
-                  <path d="M37 46 Q50 53 63 46 L61 54 Q50 59 39 54 Z" fill={appearance.accentColor} />
-                )}
-                {(appearance.hairStyle === 'long' || appearance.hairStyle === 'bob') && (
-                  <rect
-                    x="32"
-                    y="16"
-                    width="36"
-                    height={appearance.hairStyle === 'long' ? 36 : 24}
-                    rx="14"
-                    fill={appearance.hairColor}
-                  />
-                )}
-                <circle cx="50" cy="30" r="15" fill={appearance.skinColor} />
-                <circle cx="45" cy="31" r="1.7" fill="#1e293b" />
-                <circle cx="55" cy="31" r="1.7" fill="#1e293b" />
-                <path d="M46 36 Q50 39 54 36" stroke="#1e293b" strokeWidth="1.5" fill="none" strokeLinecap="round" />
-                {appearance.hasBeanie ? (
-                  <>
-                    <path d="M35 26 Q50 8 65 26 Z" fill={appearance.accentColor} />
-                    <circle cx="50" cy="12" r="4" fill={appearance.accentColor} />
-                  </>
-                ) : (
-                  <path
-                    d="M35 27 Q38 12 50 13 Q62 12 65 27 Q57 20 50 22 Q43 20 35 27 Z"
-                    fill={appearance.hairColor}
-                  />
-                )}
-              </svg>
+        {/* Top Live 3D Try-On Preview (hidden in diary-only mode) + Required Name & Gender */}
+        <div
+          className={`grid grid-cols-1 ${
+            showLooksSection ? 'sm:grid-cols-[200px_1fr]' : ''
+          } gap-3 rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-3`}
+        >
+          {showLooksSection && (
+            <div className="flex flex-col items-center justify-center gap-1.5">
+              <LiveAvatarPreview3D
+                appearance={livePreviewAppearance}
+                isHumanControlled
+                heightClass="h-44 sm:h-48"
+                label="Live 3D Try-On · Drag"
+              />
+              <span className={`text-[10px] font-extrabold text-center ${themeTokens.inkMuted}`}>
+                {activeOutfitPreset ? activeOutfitPreset.name : FASHION_LABELS[livePreviewAppearance.fashionStyle]}
+              </span>
             </div>
-            <span className={`text-[10px] font-extrabold ${themeTokens.inkMuted}`}>
-              {FASHION_LABELS[appearance.fashionStyle]}
-            </span>
-          </div>
+          )}
 
           {/* Required Fields: Name + Gender */}
           <div className="space-y-3">
@@ -317,6 +344,7 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
         {/* Editable Stat Sections */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
           {/* Bio & Orientation */}
+          {showDiarySection && (
           <div className={`rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-2.5 space-y-2`}>
             <div className="flex items-center justify-between">
               <span className={`text-[11px] font-extrabold ${themeTokens.accentPrimaryText}`}>
@@ -379,8 +407,10 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
               />
             </label>
           </div>
+          )}
 
           {/* Role & Life Goal */}
+          {showDiarySection && (
           <div className={`rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-2.5 space-y-2`}>
             <div className="flex items-center justify-between">
               <span className={`text-[11px] font-extrabold ${themeTokens.accentSecondaryText}`}>
@@ -424,64 +454,104 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
               />
             </label>
           </div>
+          )}
 
-          {/* Personality Sliders */}
-          <div className={`rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-2.5 space-y-1.5`}>
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-extrabold text-emerald-700">Personality</span>
-              <button
-                type="button"
-                onClick={() => setStats((s) => ({ ...s, personality: randomizePersonality() }))}
-                aria-label="Randomize personality"
-                className={`p-1 rounded-lg ${themeTokens.surface} ${themeTokens.border} ${themeTokens.surfaceHover} cursor-pointer`}
-              >
-                <Dices className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            {(
-              [
-                ['extraversion', 'Social'],
-                ['conscientiousness', 'Focus'],
-                ['curiosity', 'Curious'],
-                ['spontaneity', 'Spontaneous'],
-                ['dramaProneness', 'Drama'],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                <span className={`${themeTokens.inkMuted} w-20 shrink-0`}>{label}</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(personality[key] * 100)}
-                  onChange={(e) =>
-                    setStats((s) => ({
-                      ...s,
-                      personality: {
-                        ...s.personality,
-                        [key]: Number(e.target.value) / 100,
-                      },
-                    }))
-                  }
-                  className="flex-1 accent-amber-500 h-1.5"
-                />
-                <span className="w-8 text-right tabular-nums">{Math.round(personality[key] * 100)}%</span>
-              </label>
-            ))}
-          </div>
+          {/* MBTI Personality Type */}
+          {showDiarySection && (() => {
+            const currentMbti: MbtiType = personality.mbti || personalityToMbti(personality);
+            const archetype = MBTI_ARCHETYPES[currentMbti];
+            const setMbtiType = (next: MbtiType) => {
+              setStats((s) => ({ ...s, personality: mbtiToPersonality(next) }));
+            };
+            const letterPairs: [0 | 1 | 2 | 3, [string, string], [string, string]][] = [
+              [0, ['E', 'I'], ['Extravert', 'Introvert']],
+              [1, ['N', 'S'], ['Intuitive', 'Observant']],
+              [2, ['F', 'T'], ['Feeling', 'Thinking']],
+              [3, ['J', 'P'], ['Judging', 'Perceiving']],
+            ];
+
+            return (
+              <div className={`rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-2.5 space-y-2`}>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-extrabold text-emerald-700">
+                    MBTI Personality
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMbtiType(randomizeMbti())}
+                    aria-label="Randomize MBTI personality"
+                    className={`p-1 rounded-lg ${themeTokens.surface} ${themeTokens.border} ${themeTokens.surfaceHover} cursor-pointer`}
+                  >
+                    <Dices className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1" role="group" aria-label="MBTI dichotomies">
+                  {letterPairs.map(([idx, [optA, optB], [titleA, titleB]]) => {
+                    const currLetter = currentMbti[idx];
+                    const nextFor = (ch: string) =>
+                      (currentMbti.slice(0, idx) + ch + currentMbti.slice(idx + 1)) as MbtiType;
+                    return (
+                      <div key={idx} className={`rounded-xl ${themeTokens.surface} ${themeTokens.border} p-0.5 flex flex-col gap-0.5`}>
+                        <button
+                          type="button"
+                          title={titleA}
+                          onClick={() => setMbtiType(nextFor(optA))}
+                          className={`py-0.5 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                            currLetter === optA ? themeTokens.accentPrimary : `${themeTokens.inkMuted} ${themeTokens.surfaceHover}`
+                          }`}
+                        >
+                          {optA}
+                        </button>
+                        <button
+                          type="button"
+                          title={titleB}
+                          onClick={() => setMbtiType(nextFor(optB))}
+                          className={`py-0.5 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                            currLetter === optB ? themeTokens.accentPrimary : `${themeTokens.inkMuted} ${themeTokens.surfaceHover}`
+                          }`}
+                        >
+                          {optB}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <select
+                  aria-label="Choose MBTI personality type"
+                  value={currentMbti}
+                  onChange={(e) => setMbtiType(e.target.value as MbtiType)}
+                  className={`w-full px-2 py-1 rounded-lg ${themeTokens.surface} ${themeTokens.border} text-[11px] font-extrabold`}
+                >
+                  {MBTI_TYPES.map((code) => (
+                    <option key={code} value={code}>
+                      {code} — {MBTI_ARCHETYPES[code].title}
+                    </option>
+                  ))}
+                </select>
+
+                <div className={`text-[10px] font-semibold ${themeTokens.inkMuted} leading-snug`}>
+                  {archetype.summary}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Style, Hair & Outfit Colors */}
-          <div className={`rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-2.5 space-y-2`}>
+          {showLooksSection && (
+          <div className={`rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-2.5 space-y-2 sm:col-span-2`}>
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-extrabold text-rose-700">Style & Outfit</span>
+              <span className="text-[11px] font-extrabold text-rose-700">Style, Hair & Colors</span>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  setOutfitId(undefined);
                   setStats((s) => ({
                     ...s,
                     appearance: randomizeAppearance(gender || 'Non-binary'),
-                  }))
-                }
+                  }));
+                }}
                 aria-label="Randomize outfit and appearance"
                 className={`p-1 rounded-lg ${themeTokens.surface} ${themeTokens.border} ${themeTokens.surfaceHover} cursor-pointer`}
               >
@@ -493,15 +563,16 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
               <select
                 aria-label="Fashion style"
                 value={appearance.fashionStyle}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setOutfitId(undefined);
                   setStats((s) => ({
                     ...s,
                     appearance: {
                       ...s.appearance,
                       fashionStyle: e.target.value as FashionStyle,
                     },
-                  }))
-                }
+                  }));
+                }}
                 className={`px-2 py-1 rounded-lg ${themeTokens.surface} ${themeTokens.border} text-[11px] font-bold`}
               >
                 {(Object.keys(FASHION_LABELS) as FashionStyle[]).map((fs) => (
@@ -547,12 +618,13 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
                     type="color"
                     aria-label={`${cLabel} color`}
                     value={appearance[cKey]}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      setOutfitId(undefined);
                       setStats((s) => ({
                         ...s,
                         appearance: { ...s.appearance, [cKey]: e.target.value },
-                      }))
-                    }
+                      }));
+                    }}
                     className="w-7 h-6 rounded-md cursor-pointer border border-black/15 bg-transparent p-0"
                   />
                   <span className={themeTokens.inkMuted}>{cLabel}</span>
@@ -574,12 +646,13 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
                   <button
                     key={bKey}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setOutfitId(undefined);
                       setStats((s) => ({
                         ...s,
                         appearance: { ...s.appearance, [bKey]: !active },
-                      }))
-                    }
+                      }));
+                    }}
                     className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold cursor-pointer ${
                       active
                         ? themeTokens.accentSecondary
@@ -592,16 +665,126 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
               })}
             </div>
           </div>
+          )}
         </div>
+
+        {/* Dedicated Live Clothes Try-On Gallery (56 Campus Outfits!) */}
+        {showLooksSection && (
+        <div
+          data-testid="setup-clothes-tryon"
+          className={`rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-3 space-y-2`}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold">
+              <Shirt className={`w-3.5 h-3.5 ${themeTokens.accentPrimaryText}`} />
+              <span>Clothes Try-On ({WARDROBE_OUTFIT_CATALOG.length} Outfits)</span>
+            </div>
+            <span className={`text-[10px] font-bold ${themeTokens.inkMuted}`}>
+              Tap or hover any outfit to preview live in 3D
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 flex-wrap">
+            {(['All', ...WARDROBE_CATEGORIES] as const).map((cat) => {
+              const active = outfitCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setOutfitCategory(cat)}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold cursor-pointer transition-colors ${
+                    active
+                      ? themeTokens.accentSecondary
+                      : `${themeTokens.surface} ${themeTokens.border} ${themeTokens.surfaceHover}`
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            onMouseLeave={() => setHoveredOutfit(null)}
+            className="flex items-stretch gap-2 overflow-x-auto pb-1.5"
+          >
+            {tryOnOutfits.map((preset) => {
+              const selected = outfitId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onMouseEnter={() => setHoveredOutfit(preset)}
+                  onFocus={() => setHoveredOutfit(preset)}
+                  onClick={() => handleEquipTryOn(preset)}
+                  aria-label={`Try on ${preset.name}`}
+                  className={`relative shrink-0 w-24 flex flex-col items-center text-center rounded-xl p-1.5 transition-all cursor-pointer ${
+                    selected
+                      ? `${themeTokens.surface} border-2 border-amber-500 ring-2 ring-amber-400/30`
+                      : `${themeTokens.surface} ${themeTokens.border} ${themeTokens.surfaceHover}`
+                  }`}
+                >
+                  {selected && (
+                    <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-emerald-500 text-white flex items-center justify-center">
+                      <Check className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                  <svg viewBox="0 0 80 86" className="w-11 h-11" aria-hidden="true">
+                    {preset.hasBackpack && (
+                      <rect x="20" y="34" width="40" height="20" rx="6" fill={preset.accentColor} opacity="0.92" />
+                    )}
+                    {preset.hasSkirt ? (
+                      <path d="M27 54 L53 54 L57 72 L23 72 Z" fill={preset.pantsColor} />
+                    ) : (
+                      <>
+                        <rect x="29" y="54" width="9" height="24" rx="4" fill={preset.pantsColor} />
+                        <rect x="42" y="54" width="9" height="24" rx="4" fill={preset.pantsColor} />
+                      </>
+                    )}
+                    <rect x="24" y="27" width="32" height="30" rx="9" fill={preset.jacketColor} />
+                    <rect x="16" y="29" width="8" height="21" rx="4" fill={preset.jacketColor} />
+                    <rect x="56" y="29" width="8" height="21" rx="4" fill={preset.jacketColor} />
+                    {preset.hasScarf && (
+                      <path d="M28 26 Q40 33 52 26 L50 33 Q40 38 30 33 Z" fill={preset.accentColor} />
+                    )}
+                    {preset.hasBeanie && (
+                      <>
+                        <path d="M29 19 Q40 5 51 19 Z" fill={preset.accentColor} />
+                        <circle cx="40" cy="8" r="3" fill={preset.accentColor} />
+                      </>
+                    )}
+                  </svg>
+                  <div className="text-[10px] font-extrabold leading-tight line-clamp-2 w-full">
+                    {preset.name}
+                  </div>
+                  <div className="flex items-center gap-0.5 mt-1">
+                    {[preset.jacketColor, preset.pantsColor, preset.accentColor].map((col, idx) => (
+                      <span
+                        key={idx}
+                        className="w-2.5 h-2.5 rounded-full border border-black/15"
+                        style={{ backgroundColor: col }}
+                      />
+                    ))}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        )}
 
         {/* Footer Submit */}
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-current/10">
           <span className={`text-[11px] font-bold ${themeTokens.inkMuted}`}>
             {!canJoin
               ? 'Enter a name & pick a gender to continue'
-              : mode === 'edit'
-                ? 'Updates apply immediately on campus!'
-                : 'Ready for drop-off at Ankeret Plaza!'}
+              : isLooksOnly
+                ? 'Mirror looks saved for Skogshytta checklist!'
+                : isDiaryOnly
+                  ? 'Diary details saved for Skogshytta checklist!'
+                  : mode === 'edit'
+                    ? 'Updates apply immediately on campus!'
+                    : 'Ready for drop-off at Ankeret Plaza!'}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -620,10 +803,12 @@ export const PlayerSetupModal: React.FC<PlayerSetupModalProps> = ({
                   : 'bg-black/10 text-black/40 border border-black/10 cursor-not-allowed'
               }`}
             >
-              {mode === 'edit' ? (
+              {mode === 'edit' || isLooksOnly || isDiaryOnly ? (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  <span>Save Character</span>
+                  <span>
+                    {isLooksOnly ? 'Save Looks' : isDiaryOnly ? 'Sign Diary' : 'Save Character'}
+                  </span>
                 </>
               ) : (
                 <>

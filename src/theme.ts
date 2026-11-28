@@ -1,4 +1,4 @@
-export type ThemeId = 'fjord' | 'meadow';
+export type ThemeId = 'fjord';
 
 export interface CampusThemeTokens {
   id: ThemeId;
@@ -21,7 +21,7 @@ export interface CampusThemeTokens {
   // Primary warm highlight button
   accentPrimary: string;
   accentPrimaryText: string;
-  // Secondary cool/mint button
+  // Secondary teal/accent button
   accentSecondary: string;
   accentSecondaryText: string;
   // Alert / pause / remove accent
@@ -61,29 +61,5 @@ export const CAMPUS_THEMES: Record<ThemeId, CampusThemeTokens> = {
     bubbleInk: '#3A2E25',
     bubbleSubInk: '#786556',
     bubbleShadow: '0 4px 14px rgba(72, 56, 40, 0.11)',
-  },
-  meadow: {
-    id: 'meadow',
-    label: 'Mint Berry',
-    emoji: '🌿',
-    surface: 'bg-[#DCEAE1]/95',
-    surfaceAlt: 'bg-[#CCE0D4]',
-    surfaceHover: 'hover:bg-[#BDD5C7]',
-    border: 'border border-[#476B59]/30',
-    divider: 'bg-[#476B59]/18',
-    ink: 'text-[#1E332A]',
-    inkMuted: 'text-[#4D6B5D]',
-    accentPrimary: 'bg-[#E8AF48] text-[#242F28] border border-[#93681C]/35',
-    accentPrimaryText: 'text-[#A67014]',
-    accentSecondary: 'bg-[#D65C7A] text-[#FBF2F4] border border-[#94354D]/35',
-    accentSecondaryText: 'text-[#288270]',
-    accentDanger: 'bg-[#C94A5A] text-[#FCF4F5] border border-[#882B36]/35',
-    shadow: 'shadow-[0_3px_12px_rgba(24,48,37,0.13)]',
-    bubbleThoughtBg: 'rgba(232, 243, 236, 0.94)',
-    bubbleSpeechBg: 'rgba(249, 230, 178, 0.96)',
-    bubbleBorder: 'rgba(92, 130, 110, 0.28)',
-    bubbleInk: '#21362D',
-    bubbleSubInk: '#547364',
-    bubbleShadow: '0 4px 14px rgba(24, 52, 39, 0.11)',
   },
 };

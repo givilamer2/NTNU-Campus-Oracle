@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, X } from 'lucide-react';
+import { Bell, ShieldAlert, X } from 'lucide-react';
+import { AdminPanelModal } from './components/AdminPanelModal';
+import { AuthModal } from './components/AuthModal';
 import { BottomDock } from './components/BottomDock';
 import { EntityInspector } from './components/EntityInspector';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -13,25 +15,44 @@ import { TitleScreen } from './components/TitleScreen';
 import { TopBarHUD } from './components/TopBarHUD';
 import { WardrobeTentModal } from './components/WardrobeTentModal';
 import { useCampusFirebaseSync } from './hooks/useCampusFirebaseSync';
+import {
+  fetchGemmaHealth,
+  requestGemmaConversation,
+  type GemmaModelId,
+} from './services/gemmaNpcService';
 import { fetchAlesundWeather } from './services/weatherService';
 import {
+  applyGemmaConversation,
+  changeIndoorFloor,
+  completeCabinDiary,
+  completeCabinLooks,
   createInitialSimulation,
   deleteWorldEntity,
   executePlayerInteraction,
+  exitIndoorBuilding,
   findNearestPlayerInteractable,
   formatSimTime,
+  getBuildingInteriorSpec,
+  greetNpcFromPlayer,
+  leaveMortalBody,
   moveWorldEntity,
   placeBuiltItem,
+  placeGodModeItemInFront,
+  randomizePlayerStats,
   removeBuiltItem,
   sendPlayerChat,
   setCampusWeather,
   setPlayerHumanControl,
   sparkNpcThought,
   spawnHumanPlayer,
+  toggleGodModeFlight,
+  triggerCabinDeparture,
   triggerCampusEvent,
+  unstickAllVehicles,
   updateHumanPlayerProfile,
   type PlayerControlInput,
 } from './sim/campusEngine';
+import { floorCode } from './sim/interiorCatalog';
 import {
   applyOutfitToAppearance,
   type WardrobeOutfitPreset,
@@ -39,13 +60,14 @@ import {
 import type {
   BuiltItemType,
   CampusEventType,
+  GenderIdentity,
   HumanPlayerProfile,
   HumanPlayerState,
   MoodType,
   SelectedEntityRef,
   WeatherType,
 } from './sim/types';
-import { CAMPUS_THEMES, type ThemeId } from './theme';
+import { CAMPUS_THEMES } from './theme';
 import { CampusViewport } from './three/CampusViewport';
 
 function CampusSimulatorApp() {
@@ -55,7 +77,6 @@ function CampusSimulatorApp() {
 
   const simRef = useRef(createInitialSimulation(20261119));
   const [isPlaying, setIsPlaying] = useState(autostart);
-  const [themeId, setThemeId] = useState<ThemeId>('fjord');
   const [timeScale, setTimeScale] = useState(1);
   const [zenMode, setZenMode] = useState(false);
   const [storiesOpen, setStoriesOpen] = useState(false);
@@ -69,25 +90,49 @@ function CampusSimulatorApp() {
     z: number;
     nonce: number;
   } | null>(null);
+  const [peekBuildingId, setPeekBuildingId] = useState<string | null>(null);
+  const [peekFloor, setPeekFloor] = useState<number>(0);
 
-  // Real Ålesund live weather sync state
+  // Gemma 4 Live Dialogue state
+  const [gemmaConfigured, setGemmaConfigured] = useState(false);
+  const [gemmaModel, setGemmaModel] = useState<GemmaModelId>('gemma-4-26b-a4b-it');
+  const [gemmaBusyNpcId, setGemmaBusyNpcId] = useState<string | null>(null);
+  const [gemmaError, setGemmaError] = useState<string | null>(null);
+  const gemmaInFlightRef = useRef(false);
+
+  // Real Ålesund live weather sync state (default ON)
   const [alesundLiveWeather, setAlesundLiveWeather] = useState(true);
   const [alesundTempC, setAlesundTempC] = useState<number | null>(null);
   const [alesundCondition, setAlesundCondition] = useState<string | null>(null);
 
-  // 3D Build & Move Mode state (Creator Mode)
+  // 3D Build & Move Mode state (Creator Mode is the default open sandbox)
   const [selectedBuildType, setSelectedBuildType] = useState<BuiltItemType | null>(null);
   const [demolishMode, setDemolishMode] = useState(false);
   const [moveMode, setMoveMode] = useState(false);
   const [buildRotationDeg, setBuildRotationDeg] = useState(0);
 
-  // Play Mode ("Club Penguin" style) state
-  const [localPlayerId, setLocalPlayerId] = useState<string | null>(null);
-  const [playModeActive, setPlayModeActive] = useState(false);
+  // Play Mode (default entry after Greeting Screen -> Skogshytta Cabin -> Campus!)
+  const [localPlayerId, setLocalPlayerId] = useState<string | null>(() => {
+    if (!autostart) return null;
+    const baseStats = randomizePlayerStats('Woman', 202611);
+    const demoProfile: HumanPlayerProfile = {
+      playerId: 'pl_autostart_demo',
+      name: 'Astrid Solberg',
+      gender: 'Woman',
+      ...baseStats,
+    };
+    spawnHumanPlayer(simRef.current, demoProfile, 'guest', false);
+    return demoProfile.playerId;
+  });
+  const [playModeActive, setPlayModeActive] = useState(autostart);
   const [setupModalOpen, setSetupModalOpen] = useState(false);
-  const [setupModalMode, setSetupModalMode] = useState<'create' | 'edit'>('create');
+  const [setupModalMode, setSetupModalMode] = useState<'create' | 'edit' | 'looks' | 'diary'>('create');
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [friendsOpen, setFriendsOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [adminPanelOpen, setAdminPanelOpen] = useState(false);
+  const [pointerLocked, setPointerLocked] = useState(false);
+  const [pointerCaptureWanted, setPointerCaptureWanted] = useState(true);
   const [sprintToggle, setSprintToggle] = useState(false);
   const [playFeedback, setPlayFeedback] = useState<string | null>(null);
 
@@ -96,6 +141,7 @@ function CampusSimulatorApp() {
     moveZ: 0,
     sprint: false,
     jump: false,
+    descend: false,
   });
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const joystickVecRef = useRef<{ moveX: number; moveZ: number }>({ moveX: 0, moveZ: 0 });
@@ -103,7 +149,7 @@ function CampusSimulatorApp() {
   const jumpPulseTimerRef = useRef<number | null>(null);
 
   const [, setHudVersion] = useState(0);
-  const themeTokens = CAMPUS_THEMES[themeId];
+  const themeTokens = CAMPUS_THEMES.fjord;
 
   const handleHudTick = useCallback(() => {
     setHudVersion((v) => (v + 1) % 100000);
@@ -121,13 +167,16 @@ function CampusSimulatorApp() {
     feedbackTimerRef.current = window.setTimeout(() => {
       setPlayFeedback(null);
       feedbackTimerRef.current = null;
-    }, 4000);
+    }, 4500);
   }, []);
 
   const handleAccountPlayerLoaded = useCallback(
     (accountPlayer: HumanPlayerState) => {
       setLocalPlayerId(accountPlayer.playerId);
-      showFeedback(`Synced your character: ${accountPlayer.name}`);
+      setSetupModalOpen(false);
+      // Stay in Creator Mode by default so user enters Play Mode explicitly when ready
+      setPlayerHumanControl(simRef.current, accountPlayer.playerId, false);
+      showFeedback(`Loaded character ${accountPlayer.name} — click Play anytime!`);
       handleHudTick();
     },
     [handleHudTick, showFeedback],
@@ -138,7 +187,7 @@ function CampusSimulatorApp() {
     (playerName: string) => {
       pressedKeysRef.current.clear();
       joystickVecRef.current = { moveX: 0, moveZ: 0 };
-      playerInputRef.current = { moveX: 0, moveZ: 0, sprint: false, jump: false };
+      playerInputRef.current = { moveX: 0, moveZ: 0, sprint: false, jump: false, descend: false };
       setSprintToggle(false);
       setPlayModeActive(false);
       setFirstPersonMode(false);
@@ -150,12 +199,34 @@ function CampusSimulatorApp() {
     [handleHudTick, showFeedback],
   );
 
+  const handlePlayerKicked = useCallback(
+    (reason: string) => {
+      pressedKeysRef.current.clear();
+      joystickVecRef.current = { moveX: 0, moveZ: 0 };
+      playerInputRef.current = { moveX: 0, moveZ: 0, sprint: false, jump: false, descend: false };
+      setSprintToggle(false);
+      setPlayModeActive(false);
+      setFirstPersonMode(false);
+      setWardrobeOpen(false);
+      setFriendsOpen(false);
+      showFeedback(reason || 'Removed from Play Mode by campus administrator.');
+      handleHudTick();
+    },
+    [handleHudTick, showFeedback],
+  );
+
   const {
     status: fbStatus,
     signInHost,
     signInApple,
+    signUpWithPassword,
+    signInWithPassword,
+    resetPasswordByIdentifier,
+    resendVerificationEmail,
+    refreshAuthUser,
     signOutHost,
     clearSyncError,
+    dismissBanNotice,
     dismissFriendAlert,
     broadcastWorldSnapshot,
     publishBuildItem,
@@ -166,11 +237,24 @@ function CampusSimulatorApp() {
     publishOrUpdatePlayer,
     syncLocalPlayerThrottle,
     sendCampusChat,
+    sendCreatorChat,
     sendFriendRequest,
     respondFriendRequest,
     removeFriend,
     sendInboxMessage,
     markInboxRead,
+    adminDeletePlayer,
+    adminMovePlayer,
+    adminKickPlayer,
+    adminBanAccount,
+    adminUnbanAccount,
+    adminSetRole,
+    adminPurgeStalePlayers,
+    adminClearAllBuilds,
+    adminDeleteChat,
+    adminDeleteNote,
+    adminDeleteStory,
+    resetChatSessionStart,
   } = useCampusFirebaseSync(
     simRef,
     isPlaying,
@@ -181,7 +265,11 @@ function CampusSimulatorApp() {
     handleHudTick,
     handleAccountPlayerLoaded,
     handleRemoteSessionTakeover,
+    handlePlayerKicked,
   );
+
+  const modalBlocking =
+    setupModalOpen || wardrobeOpen || friendsOpen || authModalOpen || adminPanelOpen;
 
   // Fetch & sync live Ålesund weather from Open-Meteo every 10 min when enabled
   useEffect(() => {
@@ -216,6 +304,20 @@ function CampusSimulatorApp() {
     };
   }, [alesundLiveWeather, broadcastWorldSnapshot, handleHudTick, isPlaying]);
 
+  // Check server /api/health on mount for Gemma 4 availability
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchGemmaHealth(controller.signal)
+      .then((h) => {
+        setGemmaConfigured(h.gemmaConfigured);
+        setGemmaModel(h.defaultModel);
+      })
+      .catch(() => {
+        setGemmaConfigured(false);
+      });
+    return () => controller.abort();
+  }, []);
+
   // Auto-dismiss friend online toast after 6s
   useEffect(() => {
     if (!fbStatus.onlineFriendAlert) return;
@@ -247,6 +349,7 @@ function CampusSimulatorApp() {
         moveZ,
         sprint: keySprint || useSprint,
         jump: keys.has('Space'),
+        descend: keys.has('ControlLeft') || keys.has('ControlRight') || keys.has('KeyC'),
       };
     },
     [sprintToggle],
@@ -267,37 +370,85 @@ function CampusSimulatorApp() {
     document.body.dataset.state = isPlaying ? 'playing' : 'title';
   }, [isPlaying]);
 
-  const handleStart = useCallback(() => {
-    setIsPlaying(true);
-    document.body.dataset.state = 'playing';
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-  }, []);
-
-  const handleSelectEntity = useCallback((ref: SelectedEntityRef) => {
-    setSelectedRef(ref);
-    if (!ref) {
-      setFirstPersonMode(false);
-      setInspectorMinimized(false);
+  const handleStart = useCallback(
+    (name: string, gender: GenderIdentity) => {
+      const ownerUid = fbStatus.user?.uid || 'guest';
+      const playerId = `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const baseStats = randomizePlayerStats(gender);
+      const profile: HumanPlayerProfile = {
+        playerId,
+        name: name.trim().slice(0, 48) || 'Campus Student',
+        gender,
+        ...baseStats,
+      };
+      const spawned = spawnHumanPlayer(simRef.current, profile, ownerUid, false);
+      setLocalPlayerId(profile.playerId);
+      setPlayModeActive(true);
+      setPointerCaptureWanted(true);
+      setSelectedRef(null);
+      setPeekBuildingId(null);
       setFollowSelected(false);
-      return;
-    }
-    setFollowSelected(true);
-    setInspectorMinimized(false);
-    if (ref.type === 'hitbox') {
       setFirstPersonMode(false);
-    }
-  }, []);
+      setMoveMode(false);
+      setSelectedBuildType(null);
+      setDemolishMode(false);
+      setSearchOpen(false);
+      resetChatSessionStart();
+      setIsPlaying(true);
+      document.body.dataset.state = 'playing';
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      showFeedback('Welcome to Skogshytta! Check Mirror & Diary to unlock the green door.');
+      void publishOrUpdatePlayer(spawned, true);
+      syncLatestStory();
+      handleHudTick();
+    },
+    [fbStatus.user, handleHudTick, publishOrUpdatePlayer, showFeedback, syncLatestStory],
+  );
+
+  const handleSelectEntity = useCallback(
+    (ref: SelectedEntityRef) => {
+      // In Play Mode, never select own local avatar via raycast
+      if (playModeActive && ref?.type === 'player' && ref.id === localPlayerId) {
+        return;
+      }
+      setSelectedRef(ref);
+      if (!ref) {
+        if (!playModeActive) setFirstPersonMode(false);
+        setInspectorMinimized(false);
+        setFollowSelected(false);
+        setPeekBuildingId(null);
+        setPeekFloor(0);
+        return;
+      }
+      setFollowSelected(!playModeActive);
+      setInspectorMinimized(false);
+      if (ref.type === 'hitbox') {
+        if (!playModeActive) setFirstPersonMode(false);
+        setPeekBuildingId((prev) => {
+          if (prev && prev !== ref.id) {
+            setPeekFloor(0);
+            return null;
+          }
+          return prev;
+        });
+      }
+    },
+    [localPlayerId, playModeActive],
+  );
 
   const handleExitPlayMode = useCallback(() => {
     if (localPlayerId) {
-      const updated = setPlayerHumanControl(simRef.current, localPlayerId, false);
+      const target = simRef.current.players.find((p) => p.playerId === localPlayerId);
+      const updated = target?.godModeActive
+        ? leaveMortalBody(simRef.current, localPlayerId)
+        : setPlayerHumanControl(simRef.current, localPlayerId, false);
       if (updated) void publishOrUpdatePlayer(updated);
     }
     pressedKeysRef.current.clear();
     joystickVecRef.current = { moveX: 0, moveZ: 0 };
-    playerInputRef.current = { moveX: 0, moveZ: 0, sprint: false, jump: false };
+    playerInputRef.current = { moveX: 0, moveZ: 0, sprint: false, jump: false, descend: false };
     setSprintToggle(false);
     setPlayModeActive(false);
     setFirstPersonMode(false);
@@ -320,6 +471,7 @@ function CampusSimulatorApp() {
     if (updated) {
       setPlayModeActive(true);
       setSelectedRef(null);
+      setPeekBuildingId(null);
       setFollowSelected(false);
       setFirstPersonMode(false);
       setMoveMode(false);
@@ -333,6 +485,51 @@ function CampusSimulatorApp() {
 
   const handleConfirmPlayerSetup = useCallback(
     (profile: HumanPlayerProfile) => {
+      if (setupModalMode === 'looks') {
+        const updated = completeCabinLooks(simRef.current, profile.playerId, {
+          appearance: profile.appearance,
+          outfitId: profile.outfitId,
+          gender: profile.gender,
+        });
+        setSetupModalOpen(false);
+        if (updated) {
+          showFeedback(
+            updated.hasConfiguredDiary
+              ? 'Looks saved! Green cabin door is unlocked!'
+              : 'Looks saved! Next, interact with the Cabin Diary.',
+          );
+          void publishOrUpdatePlayer(updated, true);
+          handleHudTick();
+        }
+        return;
+      }
+
+      if (setupModalMode === 'diary') {
+        const updated = completeCabinDiary(simRef.current, profile.playerId, {
+          name: profile.name,
+          gender: profile.gender,
+          age: profile.age,
+          birthday: profile.birthday,
+          orientation: profile.orientation,
+          role: profile.role,
+          roleNo: profile.roleNo,
+          lifeGoalEn: profile.lifeGoalEn,
+          lifeGoalNo: profile.lifeGoalNo,
+          personality: profile.personality,
+        });
+        setSetupModalOpen(false);
+        if (updated) {
+          showFeedback(
+            updated.hasConfiguredLooks
+              ? 'Diary signed! Green cabin door is unlocked!'
+              : 'Diary signed! Next, check the Vanity Mirror.',
+          );
+          void publishOrUpdatePlayer(updated, true);
+          handleHudTick();
+        }
+        return;
+      }
+
       if (setupModalMode === 'edit') {
         const updated = updateHumanPlayerProfile(simRef.current, profile.playerId, profile);
         setSetupModalOpen(false);
@@ -349,14 +546,16 @@ function CampusSimulatorApp() {
       setLocalPlayerId(profile.playerId);
       setSetupModalOpen(false);
       setPlayModeActive(true);
+      setPointerCaptureWanted(true);
       setSelectedRef(null);
+      setPeekBuildingId(null);
       setFollowSelected(false);
       setFirstPersonMode(false);
       setMoveMode(false);
       setSelectedBuildType(null);
       setDemolishMode(false);
       setSearchOpen(false);
-      showFeedback('Arriving at Ankeret Plaza by car!');
+      showFeedback('Welcome to Skogshytta! Check Mirror & Diary to unlock the green door.');
       void publishOrUpdatePlayer(spawned, true);
       syncLatestStory();
       handleHudTick();
@@ -391,14 +590,110 @@ function CampusSimulatorApp() {
     if (!res.performed) return;
     if (res.action === 'open_wardrobe') {
       setWardrobeOpen(true);
+    } else if (res.action === 'open_mirror') {
+      setSetupModalMode('looks');
+      setSetupModalOpen(true);
+    } else if (res.action === 'open_diary') {
+      setSetupModalMode('diary');
+      setSetupModalOpen(true);
+    } else if (res.action === 'cabin_depart') {
+      triggerCabinDeparture(simRef.current, player);
     }
     if (res.message) showFeedback(res.message);
-    void publishOrUpdatePlayer(player);
+    void publishOrUpdatePlayer(player, res.action === 'ate_dumpling');
     void broadcastWorldSnapshot(true);
     handleHudTick();
   }, [broadcastWorldSnapshot, handleHudTick, localPlayerId, publishOrUpdatePlayer, showFeedback]);
 
-  const handleSendChat = useCallback(
+  const handleToggleFlight = useCallback(() => {
+    if (!localPlayerId) return;
+    const player = simRef.current.players.find((p) => p.playerId === localPlayerId);
+    if (!player) return;
+    const flying = toggleGodModeFlight(player);
+    showFeedback(flying ? 'God Mode Flight ON — Space to rise, Ctrl/C to descend' : 'Flight OFF');
+    void publishOrUpdatePlayer(player);
+    handleHudTick();
+  }, [handleHudTick, localPlayerId, publishOrUpdatePlayer, showFeedback]);
+
+  const handleSelectHeldBuildItem = useCallback(
+    (itemType: BuiltItemType | null) => {
+      if (!localPlayerId) return;
+      const player = simRef.current.players.find((p) => p.playerId === localPlayerId);
+      if (!player) return;
+      player.heldBuildItem = itemType;
+      handleHudTick();
+    },
+    [handleHudTick, localPlayerId],
+  );
+
+  const handlePlaceHeldItem = useCallback(() => {
+    if (!localPlayerId) return;
+    const player = simRef.current.players.find((p) => p.playerId === localPlayerId);
+    if (!player || !player.heldBuildItem) return;
+    const created = placeGodModeItemInFront(
+      simRef.current,
+      player,
+      player.heldBuildItem,
+      fbStatus.user?.displayName || player.name,
+    );
+    if (created) {
+      showFeedback(`Placed ${player.heldBuildItem.replace(/_/g, ' ')} in front of you!`);
+      void publishBuildItem(created);
+      void publishOrUpdatePlayer(player);
+      handleHudTick();
+    }
+  }, [fbStatus.user, handleHudTick, localPlayerId, publishBuildItem, publishOrUpdatePlayer, showFeedback]);
+
+  const handleSayHiToNpc = useCallback(
+    (npcId: string) => {
+      const npc = simRef.current.npcs.find((n) => n.id === npcId);
+      if (!npc) return;
+      const partnerPlayer =
+        playModeActive && localPlayerId
+          ? simRef.current.players.find((p) => p.playerId === localPlayerId) || null
+          : null;
+      const partnerName = partnerPlayer?.name || fbStatus.user?.displayName || 'Campus Visitor';
+
+      greetNpcFromPlayer(
+        simRef.current,
+        npcId,
+        partnerPlayer ? { playerId: partnerPlayer.playerId, x: partnerPlayer.x, z: partnerPlayer.z } : undefined,
+        partnerName,
+      );
+      handleHudTick();
+
+      if (!gemmaConfigured || gemmaInFlightRef.current) {
+        syncLatestStory();
+        return;
+      }
+
+      gemmaInFlightRef.current = true;
+      setGemmaBusyNpcId(npcId);
+      setGemmaError(null);
+      void requestGemmaConversation({
+        speaker: npc,
+        partnerName,
+        playerMessage: 'Hi!',
+        state: simRef.current,
+        model: gemmaModel,
+      })
+        .then(({ result }) => {
+          applyGemmaConversation(simRef.current, npc.id, partnerName, result);
+          syncLatestStory();
+          handleHudTick();
+        })
+        .catch((err) => {
+          setGemmaError(err instanceof Error ? err.message : 'Gemma 4 reply failed');
+        })
+        .finally(() => {
+          gemmaInFlightRef.current = false;
+          setGemmaBusyNpcId(null);
+        });
+    },
+    [fbStatus.user, gemmaConfigured, gemmaModel, handleHudTick, localPlayerId, playModeActive, syncLatestStory],
+  );
+
+  const handleSendPlayChat = useCallback(
     (msg: string, audioDataUrl?: string | null, audioDurationMs?: number) => {
       if (!localPlayerId) return;
       const player = simRef.current.players.find((p) => p.playerId === localPlayerId);
@@ -407,8 +702,71 @@ function CampusSimulatorApp() {
       if (!clean) return;
       void sendCampusChat(player, clean, audioDataUrl, audioDurationMs);
       handleHudTick();
+
+      // If Gemma 4 is configured on server, let nearby NPC respond authentically via Gemma 4
+      if (gemmaConfigured && !gemmaInFlightRef.current) {
+        const pFloor = player.insideFloor ?? 0;
+        const nearby = simRef.current.npcs
+          .filter((n) => {
+            if (n.state === 'riding_bus' || n.state === 'driving_car') return false;
+            if (player.activity === 'inside_building') {
+              return (
+                n.state === 'inside_building' &&
+                n.insideBuildingId === player.activityTargetId &&
+                (n.insideFloor ?? 0) === pFloor &&
+                Math.hypot(n.x - player.x, n.z - player.z) < 12
+              );
+            }
+            return n.state !== 'inside_building' && Math.hypot(n.x - player.x, n.z - player.z) < 12;
+          })
+          .sort(
+            (a, b) =>
+              Math.hypot(a.x - player.x, a.z - player.z) -
+              Math.hypot(b.x - player.x, b.z - player.z),
+          );
+        if (nearby.length > 0) {
+          const speaker = nearby[0];
+          const bystander = nearby.length > 1 ? nearby[1] : null;
+          gemmaInFlightRef.current = true;
+          setGemmaBusyNpcId(speaker.id);
+          void requestGemmaConversation({
+            speaker,
+            partnerName: player.name,
+            playerMessage: clean,
+            bystander,
+            state: simRef.current,
+            model: gemmaModel,
+          })
+            .then(({ result }) => {
+              applyGemmaConversation(
+                simRef.current,
+                speaker.id,
+                player.name,
+                result,
+                bystander?.id,
+              );
+              syncLatestStory();
+              handleHudTick();
+            })
+            .catch((err) => {
+              setGemmaError(err instanceof Error ? err.message : 'Gemma 4 reply failed');
+            })
+            .finally(() => {
+              gemmaInFlightRef.current = false;
+              setGemmaBusyNpcId(null);
+            });
+        }
+      }
     },
-    [handleHudTick, localPlayerId, sendCampusChat],
+    [gemmaConfigured, gemmaModel, handleHudTick, localPlayerId, sendCampusChat, syncLatestStory],
+  );
+
+  const handleSendCreatorChat = useCallback(
+    (msg: string, audioDataUrl?: string | null, audioDurationMs?: number) => {
+      void sendCreatorChat(msg, audioDataUrl, audioDurationMs);
+      handleHudTick();
+    },
+    [handleHudTick, sendCreatorChat],
   );
 
   // Keyboard shortcuts & Play Mode WASD/Arrows/Space(Jump)/E(Interact)
@@ -419,12 +777,27 @@ function CampusSimulatorApp() {
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT');
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
       if (isTyping) return;
 
-      if (!isPlaying && (e.key === 'Enter' || e.key === ' ')) {
+      if (!isPlaying) return;
+
+      if (e.key === 'F1' && isPlaying && playModeActive && !modalBlocking) {
         e.preventDefault();
-        handleStart();
+        setPointerCaptureWanted((prev) => !prev);
+        return;
+      }
+
+      if (e.key === 'F5' && isPlaying && !modalBlocking) {
+        e.preventDefault();
+        if (playModeActive || selectedRef) {
+          setFirstPersonMode((prev) => {
+            const next = !prev;
+            if (next && !playModeActive) setFollowSelected(true);
+            return next;
+          });
+        }
         return;
       }
 
@@ -433,9 +806,10 @@ function CampusSimulatorApp() {
         return;
       }
 
-      if (isPlaying && playModeActive && !setupModalOpen && !wardrobeOpen && !friendsOpen) {
-        if (
-          e.code === 'KeyW' ||
+      if (
+        isPlaying &&
+        !modalBlocking &&
+        (e.code === 'KeyW' ||
           e.code === 'KeyA' ||
           e.code === 'KeyS' ||
           e.code === 'KeyD' ||
@@ -444,13 +818,33 @@ function CampusSimulatorApp() {
           e.code === 'ArrowLeft' ||
           e.code === 'ArrowRight' ||
           e.code === 'ShiftLeft' ||
-          e.code === 'ShiftRight' ||
+          e.code === 'ShiftRight')
+      ) {
+        if (e.code.startsWith('Arrow')) e.preventDefault();
+        pressedKeysRef.current.add(e.code);
+        recomputePlayerInput();
+        return;
+      }
+
+      if (isPlaying && playModeActive && !modalBlocking) {
+        if (
+          e.code === 'ControlLeft' ||
+          e.code === 'ControlRight' ||
+          e.code === 'KeyC' ||
           e.code === 'Space'
         ) {
-          if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+          if (e.code === 'Space') e.preventDefault();
           pressedKeysRef.current.add(e.code);
           recomputePlayerInput();
           return;
+        }
+        if (e.code === 'KeyF') {
+          const lp = simRef.current.players.find((p) => p.playerId === localPlayerId);
+          if (lp?.godModeActive) {
+            e.preventDefault();
+            handleToggleFlight();
+            return;
+          }
         }
         if (e.code === 'KeyE') {
           e.preventDefault();
@@ -464,7 +858,7 @@ function CampusSimulatorApp() {
         }
       }
 
-      if (isPlaying && !playModeActive && !setupModalOpen) {
+      if (isPlaying && !playModeActive && !modalBlocking) {
         if (e.key === 'm' || e.key === 'M') {
           setMoveMode((m) => !m);
           setSelectedBuildType(null);
@@ -508,12 +902,11 @@ function CampusSimulatorApp() {
   }, [
     isPlaying,
     playModeActive,
-    setupModalOpen,
-    wardrobeOpen,
-    friendsOpen,
-    handleStart,
+    modalBlocking,
+    localPlayerId,
     handlePlayerInteract,
     handleExitPlayMode,
+    handleToggleFlight,
     recomputePlayerInput,
     firstPersonMode,
     moveMode,
@@ -618,18 +1011,25 @@ function CampusSimulatorApp() {
   const handleDeleteEntity = useCallback(
     (ref: SelectedEntityRef) => {
       if (!ref) return;
+      if (ref.type === 'player') {
+        if (!fbStatus.isAdmin) return;
+        void adminDeletePlayer(ref.id).then((ok) => {
+          if (ok) handleSelectEntity(null);
+        });
+        return;
+      }
       if (ref.type === 'hitbox' && ref.id.startsWith('build_')) {
         handleRemoveBuildItem(ref.id);
         return;
       }
-      const deleted = deleteWorldEntity(simRef.current, ref);
+      const deleted = deleteWorldEntity(simRef.current, ref, fbStatus.isAdmin);
       if (deleted) {
         handleSelectEntity(null);
         handleHudTick();
         void broadcastWorldSnapshot(true);
       }
     },
-    [broadcastWorldSnapshot, handleHudTick, handleRemoveBuildItem, handleSelectEntity],
+    [adminDeletePlayer, broadcastWorldSnapshot, fbStatus.isAdmin, handleHudTick, handleRemoveBuildItem, handleSelectEntity],
   );
 
   const handleSparkThought = useCallback(
@@ -647,7 +1047,12 @@ function CampusSimulatorApp() {
   const handleMoveEntity = useCallback(
     (ref: SelectedEntityRef, x: number, z: number) => {
       if (!ref) return;
-      const moved = moveWorldEntity(simRef.current, ref, x, z);
+      if (ref.type === 'player') {
+        if (!fbStatus.isAdmin) return;
+        void adminMovePlayer(ref.id, x, z);
+        return;
+      }
+      const moved = moveWorldEntity(simRef.current, ref, x, z, fbStatus.isAdmin);
       if (!moved) return;
       handleHudTick();
       if (ref.type === 'hitbox' && ref.id.startsWith('build_')) {
@@ -659,7 +1064,7 @@ function CampusSimulatorApp() {
         void broadcastWorldSnapshot(true);
       }
     },
-    [broadcastWorldSnapshot, handleHudTick, updateBuildItemPosition],
+    [adminMovePlayer, broadcastWorldSnapshot, fbStatus.isAdmin, handleHudTick, updateBuildItemPosition],
   );
 
   const handleJumpToLocation = useCallback(
@@ -670,10 +1075,6 @@ function CampusSimulatorApp() {
     },
     [handleSelectEntity, playModeActive],
   );
-
-  const handleToggleTheme = useCallback(() => {
-    setThemeId((t) => (t === 'fjord' ? 'meadow' : 'fjord'));
-  }, []);
 
   const handleToggleFpv = useCallback(() => {
     setFirstPersonMode((prev) => {
@@ -713,6 +1114,8 @@ function CampusSimulatorApp() {
         playerInputRef={playerInputRef}
         themeTokens={themeTokens}
         cameraJumpTarget={cameraJumpTarget}
+        peekBuildingId={playModeActive ? null : peekBuildingId}
+        peekFloor={playModeActive ? 0 : peekFloor}
         buildTool={playModeActive ? null : selectedBuildType}
         demolishMode={playModeActive ? false : demolishMode}
         moveMode={playModeActive ? false : moveMode}
@@ -723,13 +1126,16 @@ function CampusSimulatorApp() {
         onSelectEntity={handleSelectEntity}
         onHudTick={handleHudTick}
         onPlayerSyncTick={syncLocalPlayerThrottle}
+        modalOpen={modalBlocking}
+        isAdmin={fbStatus.isAdmin}
+        pointerCaptureWanted={pointerCaptureWanted}
+        onPointerLockChange={setPointerLocked}
       />
 
       {!isPlaying ? (
         <TitleScreen
           onStart={handleStart}
           themeTokens={themeTokens}
-          onToggleTheme={handleToggleTheme}
         />
       ) : (
         <>
@@ -748,7 +1154,41 @@ function CampusSimulatorApp() {
             onChangeTimeScale={handleChangeTimeScale}
             playModeActive={playModeActive}
             localPlayer={localPlayer}
-            onClickPortrait={handleClickPortrait}
+            firstPersonMode={firstPersonMode}
+            pointerCaptureWanted={pointerCaptureWanted}
+            pointerLocked={pointerLocked}
+            insideBuildingSpec={
+              localPlayer?.activity === 'inside_building' && localPlayer.activityTargetId
+                ? getBuildingInteriorSpec(localPlayer.activityTargetId)
+                : null
+            }
+            socialBadgeCount={socialBadgeCount}
+            feedbackBanner={playFeedback}
+            onResumePlayOrCreate={handleClickPortrait}
+            onLeaveBodyOrCreator={handleExitPlayMode}
+            onToggleFirstPerson={handleToggleFpv}
+            onTogglePointerCapture={() => setPointerCaptureWanted((v) => !v)}
+            onEditCharacter={() => {
+              setSetupModalMode('edit');
+              setSetupModalOpen(true);
+            }}
+            onOpenWardrobe={() => setWardrobeOpen(true)}
+            onOpenFriends={() => setFriendsOpen(true)}
+            onChangeFloor={(targetFloor) => {
+              if (!localPlayer) return;
+              if (changeIndoorFloor(simRef.current, localPlayer, targetFloor)) {
+                showFeedback(`Moved to ${floorCode(targetFloor)}`);
+                void publishOrUpdatePlayer(localPlayer);
+                handleHudTick();
+              }
+            }}
+            onExitBuilding={() => {
+              if (!localPlayer) return;
+              exitIndoorBuilding(simRef.current, localPlayer);
+              showFeedback('Stepped outdoors onto campus!');
+              void publishOrUpdatePlayer(localPlayer);
+              handleHudTick();
+            }}
             storiesOpen={storiesOpen}
             onToggleStories={() => {
               setStoriesOpen((s) => {
@@ -765,15 +1205,34 @@ function CampusSimulatorApp() {
             }}
             zenMode={zenMode}
             onToggleZen={() => setZenMode((z) => !z)}
-            firebaseConnected={fbStatus.connected}
-            userDisplayName={fbStatus.user?.displayName ?? null}
-            onSignInGoogle={() => void signInHost()}
-            onSignInApple={() => void signInApple()}
-            onSignOut={() => void signOutHost()}
-            themeId={themeId}
+            isAdmin={fbStatus.isAdmin}
+            userDisplayName={
+              fbStatus.user && !fbStatus.user.isAnonymous
+                ? fbStatus.user.displayName || fbStatus.user.email || 'Account'
+                : null
+            }
+            onOpenAuthModal={() => setAuthModalOpen(true)}
+            onOpenAdminPanel={() => setAdminPanelOpen(true)}
             themeTokens={themeTokens}
-            onToggleTheme={handleToggleTheme}
           />
+
+          {fbStatus.banNotice && !zenMode && (
+            <div
+              role="alert"
+              className="fixed top-16 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-2xl bg-rose-600 text-white border border-rose-800 shadow-lg px-3.5 py-2 text-xs font-extrabold max-w-[92vw]"
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>{fbStatus.banNotice}</span>
+              <button
+                type="button"
+                onClick={dismissBanNotice}
+                aria-label="Dismiss ban notice"
+                className="p-0.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {fbStatus.onlineFriendAlert && !zenMode && (
             <div
@@ -810,39 +1269,26 @@ function CampusSimulatorApp() {
             </div>
           )}
 
-          {playFeedback && !playModeActive && !zenMode && (
-            <div
-              role="status"
-              className={`fixed top-28 left-1/2 -translate-x-1/2 z-30 rounded-2xl ${themeTokens.surface} ${themeTokens.border} ${themeTokens.shadow} ${themeTokens.ink} px-3 py-1.5 text-xs font-extrabold max-w-[90vw]`}
-            >
-              {playFeedback}
-            </div>
-          )}
-
           {!zenMode && (
             <>
               {playModeActive && localPlayer ? (
                 <PlayModeControls
                   player={localPlayer}
                   firstPersonMode={firstPersonMode}
-                  onToggleFirstPerson={handleToggleFpv}
-                  onExitPlayMode={handleExitPlayMode}
-                  onEditCharacter={() => {
-                    setSetupModalMode('edit');
-                    setSetupModalOpen(true);
-                  }}
-                  onOpenWardrobe={() => setWardrobeOpen(true)}
-                  onOpenFriends={() => setFriendsOpen(true)}
-                  socialBadgeCount={socialBadgeCount}
+                  pointerLocked={pointerLocked}
+                  pointerCaptureWanted={pointerCaptureWanted}
+                  modalBlocking={modalBlocking}
                   nearestInteractable={nearestInteractable}
                   onInteract={handlePlayerInteract}
                   onJump={handlePlayerJump}
                   sprintActive={sprintToggle}
                   onToggleSprint={handleToggleSprint}
+                  onToggleFlight={handleToggleFlight}
+                  onSelectHeldBuildItem={handleSelectHeldBuildItem}
+                  onPlaceHeldItem={handlePlaceHeldItem}
                   onJoystickMove={handleJoystickMove}
                   chats={fbStatus.chats}
-                  onSendChat={handleSendChat}
-                  feedbackBanner={playFeedback}
+                  onSendChat={handleSendPlayChat}
                   themeTokens={themeTokens}
                 />
               ) : (
@@ -873,22 +1319,9 @@ function CampusSimulatorApp() {
                     buildRotationDeg={buildRotationDeg}
                     onRotateBuild={() => setBuildRotationDeg((deg) => (deg + 45) % 360)}
                     builtCount={sim.builtItems.length}
-                    themeTokens={themeTokens}
-                  />
-
-                  <EntityInspector
-                    sim={sim}
-                    selectedRef={selectedRef}
-                    followSelected={followSelected}
-                    onToggleFollow={() => setFollowSelected((f) => !f)}
-                    firstPersonMode={firstPersonMode}
-                    onToggleFirstPerson={handleToggleFpv}
-                    minimized={inspectorMinimized}
-                    onToggleMinimize={() => setInspectorMinimized((m) => !m)}
-                    onSelectEntity={handleSelectEntity}
-                    onDeleteEntity={handleDeleteEntity}
-                    onSparkThought={handleSparkThought}
-                    onClose={() => handleSelectEntity(null)}
+                    chats={fbStatus.chats}
+                    onSendChat={handleSendCreatorChat}
+                    modalBlocking={modalBlocking}
                     themeTokens={themeTokens}
                   />
 
@@ -906,13 +1339,94 @@ function CampusSimulatorApp() {
                 </>
               )}
 
+              {(!playModeActive || !firstPersonMode) && (
+                <EntityInspector
+                  sim={sim}
+                  selectedRef={selectedRef}
+                  followSelected={followSelected}
+                  onToggleFollow={() => setFollowSelected((f) => !f)}
+                  firstPersonMode={firstPersonMode}
+                  onToggleFirstPerson={handleToggleFpv}
+                  minimized={inspectorMinimized}
+                  onToggleMinimize={() => setInspectorMinimized((m) => !m)}
+                  onSelectEntity={handleSelectEntity}
+                  onDeleteEntity={handleDeleteEntity}
+                  onSparkThought={handleSparkThought}
+                  onClose={() => handleSelectEntity(null)}
+                  playModeActive={playModeActive}
+                  localPlayerId={localPlayerId}
+                  myUid={myUid}
+                  isAnonymousUser={Boolean(!fbStatus.user || fbStatus.user.isAnonymous)}
+                  friendships={fbStatus.friendships}
+                  peekBuildingId={peekBuildingId}
+                  peekFloor={peekFloor}
+                  onTogglePeekInterior={(buildingId) => {
+                    setPeekFloor(0);
+                    setPeekBuildingId((curr) => (curr === buildingId ? null : buildingId));
+                  }}
+                  onChangePeekFloor={(nextFloor) => setPeekFloor(nextFloor)}
+                  gemmaStatus={{
+                    configured: gemmaConfigured,
+                    model: gemmaModel,
+                    busyNpcId: gemmaBusyNpcId,
+                    lastError: gemmaError,
+                  }}
+                  onChangeGemmaModel={setGemmaModel}
+                  onSayHiToNpc={handleSayHiToNpc}
+                  onSendFriendRequest={async (target) => {
+                    if (!localPlayer) return false;
+                    const ok = await sendFriendRequest(target, localPlayer);
+                    if (ok) showFeedback(`Friend request sent to ${target.name}!`);
+                    return ok;
+                  }}
+                  onRespondFriendRequest={async (friendshipId, accept) => {
+                    const ok = await respondFriendRequest(friendshipId, accept);
+                    if (ok) showFeedback(accept ? 'Friend added!' : 'Request declined.');
+                    return ok;
+                  }}
+                  onOpenFriendsModal={() => setFriendsOpen(true)}
+                  onOpenAuthModal={() => setAuthModalOpen(true)}
+                  isAdmin={fbStatus.isAdmin}
+                  rolesList={fbStatus.rolesList}
+                  onAdminMovePlayer={(pid, x, z) => {
+                    void adminMovePlayer(pid, x, z).then((ok) => {
+                      if (ok) {
+                        showFeedback('Moved player to Ankeret Plaza');
+                        handleHudTick();
+                      }
+                    });
+                  }}
+                  onAdminDeletePlayer={(pid) => {
+                    void adminDeletePlayer(pid).then((ok) => {
+                      if (ok) handleSelectEntity(null);
+                    });
+                  }}
+                  onAdminKickPlayer={(pid) => {
+                    void adminKickPlayer(pid).then((ok) => {
+                      if (ok) showFeedback('Kicked player out of Play Mode.');
+                    });
+                  }}
+                  onAdminBanAccount={(uid, email) => {
+                    void adminBanAccount(uid, email).then((ok) => {
+                      if (ok) showFeedback(`Banned account ${uid}.`);
+                    });
+                  }}
+                  onAdminSetRole={(uid, email, grant) => {
+                    void adminSetRole(uid, email, grant).then((ok) => {
+                      if (ok) showFeedback(grant ? 'Promoted account to Admin.' : 'Revoked Admin.');
+                    });
+                  }}
+                  themeTokens={themeTokens}
+                />
+              )}
+
               <StoriesDrawer
                 open={storiesOpen}
                 onClose={() => setStoriesOpen(false)}
                 stories={combinedStories}
                 notes={fbStatus.notes}
                 isSignedIn={Boolean(fbStatus.user && !fbStatus.user.isAnonymous)}
-                onSignIn={() => void signInHost()}
+                onSignIn={() => setAuthModalOpen(true)}
                 onJumpToLocation={handleJumpToLocation}
                 onPostNote={postLandmarkNote}
                 themeTokens={themeTokens}
@@ -923,11 +1437,90 @@ function CampusSimulatorApp() {
           <PlayerSetupModal
             open={setupModalOpen}
             mode={setupModalMode}
-            initialProfile={setupModalMode === 'edit' ? localPlayer : null}
-            userDisplayName={fbStatus.user?.displayName ?? null}
+            initialProfile={setupModalMode !== 'create' ? localPlayer : null}
+            userDisplayName={
+              fbStatus.user && !fbStatus.user.isAnonymous
+                ? fbStatus.user.displayName || fbStatus.user.email || null
+                : null
+            }
             themeTokens={themeTokens}
             onCancel={() => setSetupModalOpen(false)}
             onConfirm={handleConfirmPlayerSetup}
+          />
+
+          <AuthModal
+            open={authModalOpen}
+            user={fbStatus.user}
+            isAdmin={fbStatus.isAdmin}
+            themeTokens={themeTokens}
+            onClose={() => setAuthModalOpen(false)}
+            onSignInGoogle={signInHost}
+            onSignInApple={signInApple}
+            onSignInPassword={signInWithPassword}
+            onSignUpPassword={signUpWithPassword}
+            onResetPassword={resetPasswordByIdentifier}
+            onResendVerification={resendVerificationEmail}
+            onRefreshUser={refreshAuthUser}
+            onSignOut={signOutHost}
+          />
+
+          <AdminPanelModal
+            open={adminPanelOpen}
+            isAdmin={fbStatus.isAdmin}
+            localPlayerId={localPlayerId}
+            playModeActive={playModeActive}
+            players={fbStatus.remotePlayers}
+            remoteBuildsCount={fbStatus.remoteBuilds.length}
+            chats={fbStatus.chats}
+            notes={fbStatus.notes}
+            stories={combinedStories}
+            rolesList={fbStatus.rolesList}
+            bansList={fbStatus.bansList}
+            themeTokens={themeTokens}
+            onClose={() => setAdminPanelOpen(false)}
+            onMovePlayer={adminMovePlayer}
+            onDeletePlayer={adminDeletePlayer}
+            onKickPlayer={adminKickPlayer}
+            onBanAccount={adminBanAccount}
+            onUnbanAccount={adminUnbanAccount}
+            onSetRole={adminSetRole}
+            onPurgeStalePlayers={adminPurgeStalePlayers}
+            onUnstickTraffic={() => {
+              unstickAllVehicles(simRef.current);
+              handleHudTick();
+              showFeedback('All campus traffic unstuck!');
+            }}
+            onClearAllBuilds={adminClearAllBuilds}
+            onDeleteChat={adminDeleteChat}
+            onDeleteNote={adminDeleteNote}
+            onDeleteStory={adminDeleteStory}
+            onSwitchCreatorMode={handleExitPlayMode}
+            onSwitchPlayMode={() => {
+              if (!localPlayerId) {
+                setSetupModalMode('create');
+                setSetupModalOpen(true);
+              } else if (!playModeActive) {
+                handleClickPortrait();
+              }
+            }}
+            onTeleportTo={(x, z, label) => {
+              if (playModeActive && localPlayerId) {
+                const pl = simRef.current.players.find((p) => p.playerId === localPlayerId);
+                if (pl) {
+                  pl.x = x;
+                  pl.z = z;
+                  pl.netX = x;
+                  pl.netZ = z;
+                  pl.activity = 'walking';
+                  void publishOrUpdatePlayer(pl);
+                  handleHudTick();
+                  showFeedback(`Teleported to ${label}`);
+                }
+              } else {
+                setCameraJumpTarget({ x, z, nonce: Date.now() });
+                showFeedback(`Jumped camera to ${label}`);
+              }
+            }}
           />
 
           {localPlayer && (
@@ -948,7 +1541,7 @@ function CampusSimulatorApp() {
                 friendships={fbStatus.friendships}
                 inbox={fbStatus.inbox}
                 themeTokens={themeTokens}
-                onSignInGoogle={() => void signInHost()}
+                onSignInGoogle={() => setAuthModalOpen(true)}
                 onAddFriend={(target) => sendFriendRequest(target, localPlayer)}
                 onRespondFriend={respondFriendRequest}
                 onRemoveFriend={removeFriend}

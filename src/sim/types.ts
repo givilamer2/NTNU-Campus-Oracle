@@ -54,6 +54,7 @@ export type EntityKind =
   | 'terrace'
   | 'build_prop'
   | 'wardrobe_tent'
+  | 'creator_dumpling'
   | 'npc';
 
 export type BuiltItemCategory = 'social' | 'nature' | 'campus' | 'fun';
@@ -117,7 +118,26 @@ export interface EntityHitbox {
   entrances?: BuildingEntrance[];
 }
 
+export type MbtiType =
+  | 'INTJ'
+  | 'INTP'
+  | 'ENTJ'
+  | 'ENTP'
+  | 'INFJ'
+  | 'INFP'
+  | 'ENFJ'
+  | 'ENFP'
+  | 'ISTJ'
+  | 'ISFJ'
+  | 'ESTJ'
+  | 'ESFJ'
+  | 'ISTP'
+  | 'ISFP'
+  | 'ESTP'
+  | 'ESFP';
+
 export interface PersonalityTraits {
+  mbti: MbtiType;
   extraversion: number; // 0..1
   conscientiousness: number; // 0..1
   curiosity: number; // 0..1
@@ -229,6 +249,7 @@ export interface NpcAgent {
   ridingBusId: string | null;
   busSeatIndex: number;
   insideBuildingId: string | null;
+  insideFloor?: number; // -1 = Basement (B1), 0 = 1F, 1 = 2F, 2 = 3F
   drivingCarId: string | null;
   ridingBikeId: string | null;
   personality: PersonalityTraits;
@@ -251,6 +272,10 @@ export interface NpcAgent {
   pauseForPlayerTimer?: number;
   pauseTargetPlayerId?: string | null;
   playerPauseCooldown?: number;
+  lifeMemories?: string[];
+  willSource?: 'gemma4' | 'autonomous';
+  lastWillReason?: string;
+  aiBrainUpdatedMs?: number;
 }
 
 export interface BusVehicle {
@@ -269,6 +294,7 @@ export interface BusVehicle {
   stopWaitTimer: number;
   atStopId: string | null;
   doorsOpen: boolean;
+  blockedTimer?: number;
 }
 
 export interface AmbientCar {
@@ -284,6 +310,7 @@ export interface AmbientCar {
   loopType: 'coastal' | 'campus';
   driverId: string | null;
   drivenByPlayerId?: string | null;
+  blockedTimer?: number;
 }
 
 export interface CampusBike {
@@ -330,6 +357,7 @@ export type PlayerActivityState =
   | 'using_vending'
   | 'drinking_coffee'
   | 'playing_ping_pong'
+  | 'eating_dumpling'
   | 'inside_building'
   | 'npc_takeover';
 
@@ -339,6 +367,8 @@ export interface PlayerNeeds {
   caffeine: number; // 0..100
   social: number; // 0..100
   fun: number; // 0..100
+  knowledge: number; // 0..100
+  nature: number; // 0..100
 }
 
 export interface HumanPlayerProfile {
@@ -355,6 +385,8 @@ export interface HumanPlayerProfile {
   personality: PersonalityTraits;
   appearance: NpcAppearance;
   outfitId?: string;
+  hasConfiguredLooks?: boolean;
+  hasConfiguredDiary?: boolean;
 }
 
 export interface HumanPlayerState extends HumanPlayerProfile {
@@ -373,8 +405,20 @@ export interface HumanPlayerState extends HumanPlayerProfile {
   activity: PlayerActivityState;
   activityTargetId: string | null;
   activityTimer: number;
+  indoorAction?: string | null;
+  insideFloor?: number; // -1 = B1 Basement, 0 = 1F, 1 = 2F, 2 = 3F
   carSpeed: number;
+  godModeUnlocked?: boolean;
+  godModeActive?: boolean;
+  isFlying?: boolean;
+  heldBuildItem?: BuiltItemType | null;
+  placeSwingTimer?: number;
   needs: PlayerNeeds;
+  mood: MoodType;
+  relationshipStatus: RelationshipStatus;
+  partnerId: string | null;
+  partnerName: string | null;
+  relationships: Record<string, RelationshipEntry>;
   chatMessage: string | null;
   chatSentAtMs: number;
   arrivalProgress: number; // 0..1 during drop-off
@@ -383,12 +427,35 @@ export interface HumanPlayerState extends HumanPlayerProfile {
   arrivalCarAngle: number;
   thoughtNo: string;
   thoughtEn: string;
-  // Autonomous NPC takeover steering state when in Creator Mode
+  speechNo: string | null;
+  speechEn: string | null;
+  speechTimer: number;
+  // Smooth 60fps network interpolation targets for remote players
+  netX?: number;
+  netZ?: number;
+  netFacing?: number;
+  netVx?: number;
+  netVz?: number;
+  // Autonomous NPC takeover steering state when human stops controlling
   targetX: number;
   targetZ: number;
   waypoints: { x: number; z: number }[];
   stateTimer: number;
   updatedMs: number;
+}
+
+export interface CampusRoleEntry {
+  uid: string;
+  email: string;
+  role: 'admin';
+  grantedBy: string;
+}
+
+export interface CampusBanEntry {
+  uid: string;
+  email: string;
+  reason: string;
+  bannedBy: string;
 }
 
 export interface HumanChatEntry {

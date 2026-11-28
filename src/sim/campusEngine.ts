@@ -30,6 +30,17 @@ import {
   buildHitboxForPlacedItem,
   isValidBuildSpot,
 } from './buildCatalog';
+import {
+  applyFurnitureBoost,
+  buildInteriorCatalog,
+  findNearestInteriorTarget,
+  floorCode,
+  getInteriorLevel,
+  localToWorld,
+  pickNpcInteriorSpot,
+  resolveIndoorPlayerPosition,
+  type BuildingInteriorSpec,
+} from './interiorCatalog';
 import type {
   AmbientCar,
   BuiltItemType,
@@ -43,6 +54,7 @@ import type {
   HairStyle,
   HumanPlayerProfile,
   HumanPlayerState,
+  MbtiType,
   MoodType,
   NpcActivityState,
   NpcAgent,
@@ -60,12 +72,27 @@ import type {
 
 export const MAX_OUTSIDE_WALKERS = 20;
 
+let cachedInteriorCatalog: Record<string, BuildingInteriorSpec> | null = null;
+export function getInteriorCatalog(hitboxes: EntityHitbox[]): Record<string, BuildingInteriorSpec> {
+  if (!cachedInteriorCatalog) {
+    cachedInteriorCatalog = buildInteriorCatalog(hitboxes);
+  }
+  return cachedInteriorCatalog;
+}
+
+export function getBuildingInteriorSpec(buildingId: string): BuildingInteriorSpec | null {
+  const catalog = getInteriorCatalog(buildCampusHitboxes());
+  return catalog[buildingId] || null;
+}
+
 export const DEFAULT_PLAYER_NEEDS: PlayerNeeds = {
   hunger: 78,
   energy: 84,
   caffeine: 68,
   social: 74,
   fun: 80,
+  knowledge: 72,
+  nature: 76,
 };
 
 export interface PlayerControlInput {
@@ -73,6 +100,8 @@ export interface PlayerControlInput {
   moveZ: number;
   sprint: boolean;
   jump?: boolean;
+  descend?: boolean;
+  cameraYaw?: number;
 }
 
 export interface PlayerInteractableInfo {
@@ -95,6 +124,76 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+export const MBTI_TYPES: MbtiType[] = [
+  'INTJ',
+  'INTP',
+  'ENTJ',
+  'ENTP',
+  'INFJ',
+  'INFP',
+  'ENFJ',
+  'ENFP',
+  'ISTJ',
+  'ISFJ',
+  'ESTJ',
+  'ESFJ',
+  'ISTP',
+  'ISFP',
+  'ESTP',
+  'ESFP',
+];
+
+export const MBTI_ARCHETYPES: Record<MbtiType, { title: string; summary: string }> = {
+  INTJ: { title: 'Architect', summary: 'Strategic, analytical & future-minded' },
+  INTP: { title: 'Logician', summary: 'Curious theorist & late-night tinkerer' },
+  ENTJ: { title: 'Commander', summary: 'Bold organizer & natural team lead' },
+  ENTP: { title: 'Debater', summary: 'Quick-witted explorer of wild ideas' },
+  INFJ: { title: 'Advocate', summary: 'Deeply empathetic, thoughtful & idealistic' },
+  INFP: { title: 'Mediator', summary: 'Creative daydreamer with warm values' },
+  ENFJ: { title: 'Protagonist', summary: 'Charismatic mentor & campus connector' },
+  ENFP: { title: 'Campaigner', summary: 'Spontaneous, enthusiastic & social' },
+  ISTJ: { title: 'Logistician', summary: 'Reliable planner who meets every deadline' },
+  ISFJ: { title: 'Defender', summary: 'Warm caretaker & loyal study partner' },
+  ESTJ: { title: 'Executive', summary: 'Decisive coordinator who keeps projects moving' },
+  ESFJ: { title: 'Consul', summary: 'Friendly host of coffee & study circles' },
+  ISTP: { title: 'Virtuoso', summary: 'Hands-on builder & calm problem solver' },
+  ISFP: { title: 'Adventurer', summary: 'Artistic free spirit drawn to the fjord' },
+  ESTP: { title: 'Entrepreneur', summary: 'Energetic action-taker & thrill seeker' },
+  ESFP: { title: 'Entertainer', summary: 'Playful spark at every campus gathering' },
+};
+
+export function mbtiToPersonality(mbti: MbtiType, seed = 42): PersonalityTraits {
+  const rng = mulberry32(seed + mbti.charCodeAt(0) * 31 + mbti.charCodeAt(2) * 17);
+  const jitter = () => (rng() - 0.5) * 0.14;
+  const isE = mbti[0] === 'E';
+  const isN = mbti[1] === 'N';
+  const isF = mbti[2] === 'F';
+  const isJ = mbti[3] === 'J';
+  const clamp01 = (v: number) => Math.round(Math.max(0.08, Math.min(0.96, v)) * 100) / 100;
+  return {
+    mbti,
+    extraversion: clamp01((isE ? 0.78 : 0.28) + jitter()),
+    conscientiousness: clamp01((isJ ? 0.8 : 0.34) + jitter()),
+    curiosity: clamp01((isN ? 0.82 : 0.42) + jitter()),
+    spontaneity: clamp01((!isJ ? 0.78 : 0.28) + jitter()),
+    dramaProneness: clamp01((isF && !isJ ? 0.66 : isE ? 0.52 : 0.3) + jitter()),
+  };
+}
+
+export function personalityToMbti(p: Partial<PersonalityTraits> | undefined): MbtiType {
+  if (p?.mbti && MBTI_TYPES.includes(p.mbti)) return p.mbti;
+  const e = (p?.extraversion ?? 0.5) >= 0.5 ? 'E' : 'I';
+  const n = (p?.curiosity ?? 0.5) >= 0.5 ? 'N' : 'S';
+  const f = (p?.dramaProneness ?? 0.5) >= 0.48 ? 'F' : 'T';
+  const j = (p?.conscientiousness ?? 0.5) >= (p?.spontaneity ?? 0.5) ? 'J' : 'P';
+  return `${e}${n}${f}${j}` as MbtiType;
+}
+
+export function randomizeMbti(seed?: number): MbtiType {
+  const rng = mulberry32(seed ?? Math.floor(Math.random() * 1e9));
+  return MBTI_TYPES[Math.floor(rng() * MBTI_TYPES.length) % MBTI_TYPES.length];
+}
+
 interface CitizenSeed {
   name: string;
   gender: GenderIdentity;
@@ -102,45 +201,46 @@ interface CitizenSeed {
   birthday: string;
   age: number;
   roleIdx: number;
+  mbti: MbtiType;
 }
 
 const CITIZEN_SEEDS: CitizenSeed[] = [
-  { name: 'Astrid Marie Solberg', gender: 'Woman', orientation: 'Straight', birthday: 'May 14, 2003', age: 23, roleIdx: 0 },
-  { name: 'Mikkel Johan Haugen', gender: 'Man', orientation: 'Straight', birthday: 'Aug 03, 2002', age: 24, roleIdx: 2 },
-  { name: 'Ingrid Sofie Nystrøm', gender: 'Woman', orientation: 'Bisexual', birthday: 'Feb 19, 2004', age: 22, roleIdx: 1 },
-  { name: 'Sander Olav Bakke', gender: 'Man', orientation: 'Gay', birthday: 'Nov 22, 2001', age: 25, roleIdx: 4 },
-  { name: 'Frida Eide', gender: 'Woman', orientation: 'Lesbian', birthday: 'Jul 09, 2003', age: 23, roleIdx: 5 },
-  { name: 'Tobias Emil Moen', gender: 'Man', orientation: 'Straight', birthday: 'Jan 27, 2000', age: 26, roleIdx: 6 },
-  { name: 'Nora Linnea Kvalø', gender: 'Woman', orientation: 'Straight', birthday: 'Sep 11, 2004', age: 22, roleIdx: 3 },
-  { name: 'Henrik Aas', gender: 'Man', orientation: 'Bisexual', birthday: 'Apr 04, 2002', age: 24, roleIdx: 0 },
-  { name: 'Maja Kristin Brekke', gender: 'Woman', orientation: 'Lesbian', birthday: 'Oct 18, 2003', age: 23, roleIdx: 7 },
-  { name: 'Kasper Larsen', gender: 'Man', orientation: 'Straight', birthday: 'Dec 06, 2001', age: 25, roleIdx: 2 },
-  { name: 'Signe Elise Røed', gender: 'Woman', orientation: 'Pansexual', birthday: 'Mar 29, 2005', age: 21, roleIdx: 1 },
-  { name: 'Oskar Henrik Sæther', gender: 'Man', orientation: 'Gay', birthday: 'Jun 15, 2001', age: 25, roleIdx: 3 },
-  { name: 'Tuva Halvorsen', gender: 'Woman', orientation: 'Straight', birthday: 'Jan 12, 2003', age: 23, roleIdx: 0 },
-  { name: 'Emil Aleksander Vik', gender: 'Man', orientation: 'Straight', birthday: 'Jul 24, 2002', age: 24, roleIdx: 4 },
-  { name: 'Linnea Johansen', gender: 'Woman', orientation: 'Asexual', birthday: 'Sep 02, 2004', age: 22, roleIdx: 5 },
-  { name: 'Jonas Fredrik Dahl', gender: 'Man', orientation: 'Straight', birthday: 'May 28, 1995', age: 31, roleIdx: 6 },
-  { name: 'Hedda Camilla Strand', gender: 'Woman', orientation: 'Straight', birthday: 'Feb 07, 1996', age: 30, roleIdx: 1 },
-  { name: 'Filip Johannes Nygaard', gender: 'Man', orientation: 'Bisexual', birthday: 'Nov 03, 2003', age: 23, roleIdx: 2 },
-  { name: 'Sofie Karlsen', gender: 'Woman', orientation: 'Straight', birthday: 'Aug 17, 2005', age: 21, roleIdx: 3 },
-  { name: 'Lukas Martin Ellingsen', gender: 'Man', orientation: 'Straight', birthday: 'Mar 14, 2004', age: 22, roleIdx: 0 },
-  { name: 'Vilde Amalie Olsen', gender: 'Woman', orientation: 'Bisexual', birthday: 'Oct 29, 2002', age: 24, roleIdx: 7 },
-  { name: 'Noah Kristiansen', gender: 'Man', orientation: 'Straight', birthday: 'Apr 21, 2005', age: 21, roleIdx: 4 },
-  { name: 'Eline Victoria Berg', gender: 'Woman', orientation: 'Straight', birthday: 'Dec 15, 2003', age: 23, roleIdx: 5 },
-  { name: 'Mathias Lunde', gender: 'Man', orientation: 'Pansexual', birthday: 'Jun 08, 2001', age: 25, roleIdx: 2 },
-  { name: 'Amalie Hauge', gender: 'Woman', orientation: 'Straight', birthday: 'Jul 30, 1989', age: 37, roleIdx: 6 },
-  { name: 'Jakob Nilsen', gender: 'Man', orientation: 'Straight', birthday: 'Feb 25, 1987', age: 39, roleIdx: 6 },
-  { name: 'Aurora Birkeland', gender: 'Non-binary', orientation: 'Pansexual', birthday: 'Sep 23, 2003', age: 23, roleIdx: 2 },
-  { name: 'Isak Pedersen', gender: 'Man', orientation: 'Straight', birthday: 'Jan 05, 2004', age: 22, roleIdx: 0 },
-  { name: 'Klara Ødegård', gender: 'Woman', orientation: 'Straight', birthday: 'May 09, 2002', age: 24, roleIdx: 1 },
-  { name: 'William Myklebust', gender: 'Man', orientation: 'Asexual', birthday: 'Aug 12, 2000', age: 26, roleIdx: 4 },
-  { name: 'Selma Henriksen', gender: 'Woman', orientation: 'Straight', birthday: 'Nov 11, 2005', age: 21, roleIdx: 3 },
-  { name: 'Olav Andersen', gender: 'Man', orientation: 'Straight', birthday: 'Mar 03, 1980', age: 46, roleIdx: 6 },
-  { name: 'Martine Syversen', gender: 'Woman', orientation: 'Bisexual', birthday: 'Apr 16, 2004', age: 22, roleIdx: 5 },
-  { name: 'Eirik Fosse', gender: 'Non-binary', orientation: 'Bisexual', birthday: 'Oct 07, 2002', age: 24, roleIdx: 7 },
-  { name: 'Jenny Tvedt', gender: 'Woman', orientation: 'Straight', birthday: 'Jun 27, 2003', age: 23, roleIdx: 1 },
-  { name: 'Håkon Pettersen', gender: 'Non-binary', orientation: 'Asexual', birthday: 'Dec 21, 2001', age: 25, roleIdx: 3 },
+  { name: 'Astrid Marie Solberg', gender: 'Woman', orientation: 'Straight', birthday: 'May 14, 2003', age: 23, roleIdx: 0, mbti: 'ENFJ' },
+  { name: 'Mikkel Johan Haugen', gender: 'Man', orientation: 'Straight', birthday: 'Aug 03, 2002', age: 24, roleIdx: 2, mbti: 'ISTP' },
+  { name: 'Ingrid Sofie Nystrøm', gender: 'Woman', orientation: 'Bisexual', birthday: 'Feb 19, 2004', age: 22, roleIdx: 1, mbti: 'INFP' },
+  { name: 'Sander Olav Bakke', gender: 'Man', orientation: 'Gay', birthday: 'Nov 22, 2001', age: 25, roleIdx: 4, mbti: 'ENFP' },
+  { name: 'Frida Eide', gender: 'Woman', orientation: 'Lesbian', birthday: 'Jul 09, 2003', age: 23, roleIdx: 5, mbti: 'INFJ' },
+  { name: 'Tobias Emil Moen', gender: 'Man', orientation: 'Straight', birthday: 'Jan 27, 2000', age: 26, roleIdx: 6, mbti: 'ENTJ' },
+  { name: 'Nora Linnea Kvalø', gender: 'Woman', orientation: 'Straight', birthday: 'Sep 11, 2004', age: 22, roleIdx: 3, mbti: 'ISFJ' },
+  { name: 'Henrik Aas', gender: 'Man', orientation: 'Bisexual', birthday: 'Apr 04, 2002', age: 24, roleIdx: 0, mbti: 'INTP' },
+  { name: 'Maja Kristin Brekke', gender: 'Woman', orientation: 'Lesbian', birthday: 'Oct 18, 2003', age: 23, roleIdx: 7, mbti: 'ESFP' },
+  { name: 'Kasper Larsen', gender: 'Man', orientation: 'Straight', birthday: 'Dec 06, 2001', age: 25, roleIdx: 2, mbti: 'ENTP' },
+  { name: 'Signe Elise Røed', gender: 'Woman', orientation: 'Pansexual', birthday: 'Mar 29, 2005', age: 21, roleIdx: 1, mbti: 'ISFP' },
+  { name: 'Oskar Henrik Sæther', gender: 'Man', orientation: 'Gay', birthday: 'Jun 15, 2001', age: 25, roleIdx: 3, mbti: 'ESFJ' },
+  { name: 'Tuva Halvorsen', gender: 'Woman', orientation: 'Straight', birthday: 'Jan 12, 2003', age: 23, roleIdx: 0, mbti: 'INTJ' },
+  { name: 'Emil Aleksander Vik', gender: 'Man', orientation: 'Straight', birthday: 'Jul 24, 2002', age: 24, roleIdx: 4, mbti: 'ESTP' },
+  { name: 'Linnea Johansen', gender: 'Woman', orientation: 'Asexual', birthday: 'Sep 02, 2004', age: 22, roleIdx: 5, mbti: 'ISTJ' },
+  { name: 'Jonas Fredrik Dahl', gender: 'Man', orientation: 'Straight', birthday: 'May 28, 1995', age: 31, roleIdx: 6, mbti: 'ESTJ' },
+  { name: 'Hedda Camilla Strand', gender: 'Woman', orientation: 'Straight', birthday: 'Feb 07, 1996', age: 30, roleIdx: 1, mbti: 'INFJ' },
+  { name: 'Filip Johannes Nygaard', gender: 'Man', orientation: 'Bisexual', birthday: 'Nov 03, 2003', age: 23, roleIdx: 2, mbti: 'ENTP' },
+  { name: 'Sofie Karlsen', gender: 'Woman', orientation: 'Straight', birthday: 'Aug 17, 2005', age: 21, roleIdx: 3, mbti: 'ENFP' },
+  { name: 'Lukas Martin Ellingsen', gender: 'Man', orientation: 'Straight', birthday: 'Mar 14, 2004', age: 22, roleIdx: 0, mbti: 'ISTP' },
+  { name: 'Vilde Amalie Olsen', gender: 'Woman', orientation: 'Bisexual', birthday: 'Oct 29, 2002', age: 24, roleIdx: 7, mbti: 'ISFP' },
+  { name: 'Noah Kristiansen', gender: 'Man', orientation: 'Straight', birthday: 'Apr 21, 2005', age: 21, roleIdx: 4, mbti: 'INTP' },
+  { name: 'Eline Victoria Berg', gender: 'Woman', orientation: 'Straight', birthday: 'Dec 15, 2003', age: 23, roleIdx: 5, mbti: 'ESFJ' },
+  { name: 'Mathias Lunde', gender: 'Man', orientation: 'Pansexual', birthday: 'Jun 08, 2001', age: 25, roleIdx: 2, mbti: 'ENFJ' },
+  { name: 'Amalie Hauge', gender: 'Woman', orientation: 'Straight', birthday: 'Jul 30, 1989', age: 37, roleIdx: 6, mbti: 'INTJ' },
+  { name: 'Jakob Nilsen', gender: 'Man', orientation: 'Straight', birthday: 'Feb 25, 1987', age: 39, roleIdx: 6, mbti: 'ISTJ' },
+  { name: 'Aurora Birkeland', gender: 'Non-binary', orientation: 'Pansexual', birthday: 'Sep 23, 2003', age: 23, roleIdx: 2, mbti: 'INFP' },
+  { name: 'Isak Pedersen', gender: 'Man', orientation: 'Straight', birthday: 'Jan 05, 2004', age: 22, roleIdx: 0, mbti: 'ESTP' },
+  { name: 'Klara Ødegård', gender: 'Woman', orientation: 'Straight', birthday: 'May 09, 2002', age: 24, roleIdx: 1, mbti: 'ISFJ' },
+  { name: 'William Myklebust', gender: 'Man', orientation: 'Asexual', birthday: 'Aug 12, 2000', age: 26, roleIdx: 4, mbti: 'INTJ' },
+  { name: 'Selma Henriksen', gender: 'Woman', orientation: 'Straight', birthday: 'Nov 11, 2005', age: 21, roleIdx: 3, mbti: 'ESFP' },
+  { name: 'Olav Andersen', gender: 'Man', orientation: 'Straight', birthday: 'Mar 03, 1980', age: 46, roleIdx: 6, mbti: 'ESTJ' },
+  { name: 'Martine Syversen', gender: 'Woman', orientation: 'Bisexual', birthday: 'Apr 16, 2004', age: 22, roleIdx: 5, mbti: 'ENFP' },
+  { name: 'Eirik Fosse', gender: 'Non-binary', orientation: 'Bisexual', birthday: 'Oct 07, 2002', age: 24, roleIdx: 7, mbti: 'INTP' },
+  { name: 'Jenny Tvedt', gender: 'Woman', orientation: 'Straight', birthday: 'Jun 27, 2003', age: 23, roleIdx: 1, mbti: 'ENTJ' },
+  { name: 'Håkon Pettersen', gender: 'Non-binary', orientation: 'Asexual', birthday: 'Dec 21, 2001', age: 25, roleIdx: 3, mbti: 'INFJ' },
 ];
 
 const JACKET_COLORS = [
@@ -199,28 +299,33 @@ export function countOutdoorWalkers(npcs: NpcAgent[]): number {
   return count;
 }
 
-export function evaluateMood(npc: NpcAgent): MoodType {
-  if (npc.needs.caffeine < 26) return 'Kaffetørst';
-  if (npc.needs.energy < 24) return 'Stressa';
-  if (npc.needs.social < 24 && npc.personality.dramaProneness > 0.6) return 'Grumpy';
+export function evaluateMood(
+  agent: Pick<NpcAgent, 'needs' | 'personality' | 'orientation' | 'partnerId'> & {
+    relationships?: Record<string, RelationshipEntry>;
+  },
+): MoodType {
+  if (agent.needs.caffeine < 26) return 'Kaffetørst';
+  if (agent.needs.energy < 24) return 'Stressa';
+  if (agent.needs.social < 24 && agent.personality.dramaProneness > 0.6) return 'Grumpy';
+  const rels = agent.relationships ? Object.values(agent.relationships) : [];
   const hasPartnerOrCrush =
-    Boolean(npc.partnerId) ||
-    Object.values(npc.relationships).some((r) => r.label === 'Crush' && r.affinity > 62);
+    Boolean(agent.partnerId) ||
+    rels.some((r) => r.label === 'Crush' && r.affinity > 62);
   if (
-    npc.orientation !== 'Asexual' &&
+    agent.orientation !== 'Asexual' &&
     hasPartnerOrCrush &&
-    npc.needs.energy > 46 &&
-    npc.needs.social > 54 &&
-    npc.personality.spontaneity > 0.65 &&
-    npc.personality.extraversion > 0.52
+    agent.needs.energy > 46 &&
+    agent.needs.social > 54 &&
+    agent.personality.spontaneity > 0.65 &&
+    agent.personality.extraversion > 0.52
   ) {
     return 'Yr';
   }
-  if (hasPartnerOrCrush && npc.needs.social > 42 && npc.personality.spontaneity > 0.35) {
+  if (hasPartnerOrCrush && agent.needs.social > 42 && agent.personality.spontaneity > 0.35) {
     return 'Forelsket';
   }
-  if (npc.needs.knowledge > 65 && npc.personality.curiosity > 0.5) return 'Inspirert';
-  if (npc.needs.nature > 66 && npc.needs.energy > 45) return 'Koselig';
+  if (agent.needs.knowledge > 65 && agent.personality.curiosity > 0.5) return 'Inspirert';
+  if (agent.needs.nature > 66 && agent.needs.energy > 45) return 'Koselig';
   return 'Lykkelig';
 }
 
@@ -335,15 +440,10 @@ export function createInitialSimulation(seed = 20261119): SimulationState {
       ridingBusId: null,
       busSeatIndex: -1,
       insideBuildingId: null,
+      insideFloor: 0,
       drivingCarId: null,
       ridingBikeId: null,
-      personality: {
-        extraversion: 0.2 + rng() * 0.78,
-        conscientiousness: 0.2 + rng() * 0.78,
-        curiosity: 0.2 + rng() * 0.78,
-        spontaneity: 0.2 + rng() * 0.78,
-        dramaProneness: 0.15 + rng() * 0.75,
-      },
+      personality: mbtiToPersonality(cSeed.mbti, 500 + idx * 19),
       needs: {
         energy: 45 + rng() * 50,
         hunger: 40 + rng() * 55,
@@ -357,6 +457,8 @@ export function createInitialSimulation(seed = 20261119): SimulationState {
       lifeGoalEn: goal.en,
       currentWillNo: 'Utforsker campus i Ålesund',
       currentWillEn: 'Exploring the Ålesund campus',
+      willSource: 'autonomous',
+      lifeMemories: [],
       thoughtNo: 'Fin dag!',
       thoughtEn: 'Nice day!',
       thoughtTimer: 8 + rng() * 12,
@@ -593,20 +695,35 @@ export function createInitialSimulation(seed = 20261119): SimulationState {
     npc.thoughtEn = 'Lovely bike ride!';
   }
 
-  // 4) npc_10..npc_21 (12): inside buildings/houses (hidden indoors until exiting!)
+  // 4) npc_10..npc_21 (12): inside buildings/houses (positioned beside MazeMap interior furniture!)
   const enterableBuildings = hitboxes.filter((h) => h.kind === 'building' || h.kind === 'house');
+  const interiors = getInteriorCatalog(hitboxes);
   for (let i = 10; i < 22; i++) {
     const npc = npcs[i];
     const bldg = enterableBuildings[(i - 10) % enterableBuildings.length];
+    const spec = interiors[bldg.id];
     npc.state = 'inside_building';
     npc.insideBuildingId = bldg.id;
-    npc.x = bldg.x;
-    npc.z = bldg.z;
+    if (spec) {
+      const spot = pickNpcInteriorSpot(bldg, spec, i);
+      npc.x = spot.x;
+      npc.z = spot.z;
+      npc.insideFloor = spot.floor;
+      npc.facing = spot.facing;
+      npc.currentWillNo = `Inne i ${bldg.labelNo} (${spot.code})`;
+      npc.currentWillEn = `Inside ${bldg.label} · ${spot.code}`;
+      npc.thoughtNo = `[${spot.code}] Bruker ${spot.label}!`;
+      npc.thoughtEn = `[${spot.code}] At ${spot.label} indoors.`;
+    } else {
+      npc.x = bldg.x;
+      npc.z = bldg.z;
+      npc.insideFloor = 0;
+      npc.currentWillNo = `Inne i ${bldg.labelNo}`;
+      npc.currentWillEn = `Inside ${bldg.label}`;
+      npc.thoughtNo = 'Inne og jobber litt.';
+      npc.thoughtEn = 'Studying indoors.';
+    }
     npc.stateTimer = 7 + rng() * 16;
-    npc.currentWillNo = `Inne i ${bldg.labelNo}`;
-    npc.currentWillEn = `Inside ${bldg.label}`;
-    npc.thoughtNo = 'Inne og jobber litt.';
-    npc.thoughtEn = 'Studying indoors.';
   }
 
   // 5) npc_22..npc_35 (14): Outdoors (strictly <= 20!)
@@ -905,6 +1022,18 @@ export function chooseNextGoal(
     }
   }
 
+  if (isSpotBlocked(tx, tz, hitboxes, 0.45)) {
+    const targetHb = npc.targetEntityId ? hitboxes.find((h) => h.id === npc.targetEntityId) : null;
+    if (targetHb && !isSpotBlocked(targetHb.interactionSpotX, targetHb.interactionSpotZ, hitboxes, 0.4)) {
+      tx = targetHb.interactionSpotX;
+      tz = targetHb.interactionSpotZ;
+    } else {
+      const safe = getSafeWalkPoint(rng, hitboxes);
+      tx = safe.x;
+      tz = safe.z;
+    }
+  }
+
   npc.state = 'walking';
   npc.stateTimer = 0;
   setWalkingTarget(npc, tx, tz, hitboxes);
@@ -920,12 +1049,38 @@ function addStory(state: SimulationState, story: CampusStoryItem): void {
   }
 }
 
+export function unstickAllVehicles(state: SimulationState): void {
+  state.buses.forEach((bus, i) => {
+    const idx = (i * 5) % BUS_LANE_POINTS.length;
+    const nextPt = BUS_LANE_POINTS[(idx + 1) % BUS_LANE_POINTS.length];
+    bus.x = BUS_LANE_POINTS[idx].x;
+    bus.z = BUS_LANE_POINTS[idx].z;
+    bus.angle = Math.atan2(nextPt.z - bus.z, nextPt.x - bus.x);
+    bus.routeIndex = (idx + 1) % BUS_LANE_POINTS.length;
+    bus.stopWaitTimer = 0;
+    bus.doorsOpen = false;
+    bus.blockedTimer = 0;
+  });
+  state.cars.forEach((car, i) => {
+    if (car.drivenByPlayerId) return;
+    const pts = car.loopType === 'coastal' ? CAR_EAST_LANE_POINTS : BUS_LANE_POINTS;
+    const idx = Math.floor((i * pts.length) / Math.max(1, state.cars.length)) % pts.length;
+    const nextPt = pts[(idx + 1) % pts.length];
+    car.x = pts[idx].x;
+    car.z = pts[idx].z;
+    car.angle = Math.atan2(nextPt.z - car.z, nextPt.x - car.x);
+    car.routeIndex = (idx + 1) % pts.length;
+    car.blockedTimer = 0;
+  });
+}
+
 function stepVehicles(state: SimulationState, simDt: number, rng: () => number): void {
-  // 1. Update 30-capacity Buses along Norwegian right-hand lanes with anti-overlap yielding
+  // 1. Update 30-capacity Buses along Norwegian right-hand lanes with deadlock-free yielding
   for (const bus of state.buses) {
     if (bus.stopWaitTimer > 0) {
       bus.stopWaitTimer -= simDt;
       bus.doorsOpen = true;
+      bus.blockedTimer = 0;
       if (bus.stopWaitTimer <= 0) {
         bus.doorsOpen = false;
         bus.atStopId = null;
@@ -949,20 +1104,27 @@ function stepVehicles(state: SimulationState, simDt: number, rng: () => number):
       continue;
     }
 
-    if (
-      !isBusClearToMove(
-        bus.x,
-        bus.z,
-        bus.angle,
-        state.npcs,
-        state.buses,
-        state.cars,
-        state.bikes,
-        state.players,
-        bus.id,
-      )
-    ) {
-      continue;
+    const busClear = isBusClearToMove(
+      bus.x,
+      bus.z,
+      bus.angle,
+      state.npcs,
+      state.buses,
+      state.cars,
+      state.bikes,
+      state.players,
+      bus.id,
+    );
+    let speedMult = 1.0;
+    if (!busClear) {
+      bus.blockedTimer = (bus.blockedTimer ?? 0) + simDt;
+      if (bus.blockedTimer < 2.2) {
+        continue;
+      }
+      // Deadlock breaker: slowly creep forward so buses never freeze permanently at crossings
+      speedMult = 0.45;
+    } else {
+      bus.blockedTimer = 0;
     }
 
     const wp = BUS_LANE_POINTS[bus.routeIndex % BUS_LANE_POINTS.length];
@@ -1030,7 +1192,7 @@ function stepVehicles(state: SimulationState, simDt: number, rng: () => number):
       while (diff < -Math.PI) diff += Math.PI * 2;
       bus.angle += diff * Math.min(1, simDt * 5.0);
 
-      const step = Math.min(dist, bus.speed * simDt);
+      const step = Math.min(dist, bus.speed * speedMult * simDt);
       bus.x += (dx / dist) * step;
       bus.z += (dz / dist) * step;
     }
@@ -1053,7 +1215,7 @@ function stepVehicles(state: SimulationState, simDt: number, rng: () => number):
     }
   }
 
-  // 2. Update Campus Moving Cars (+ citizen drivers, right-hand lanes + safe following yield!)
+  // 2. Update Campus Moving Cars (+ citizen drivers, right-hand lanes + deadlock-free flow!)
   for (const car of state.cars) {
     if (car.drivenByPlayerId) {
       const plDriver = state.players.find(
@@ -1063,7 +1225,6 @@ function stepVehicles(state: SimulationState, simDt: number, rng: () => number):
       car.drivenByPlayerId = null;
     }
 
-    // If manually driven/parked by a human earlier without route sync, resume gently only when clear
     const clear = isVehicleClearAhead(
       car.x,
       car.z,
@@ -1077,21 +1238,33 @@ function stepVehicles(state: SimulationState, simDt: number, rng: () => number):
       state.npcs,
       state.players,
     );
-    if (clear) {
+    let carSpeedMult = 1.0;
+    if (!clear) {
+      car.blockedTimer = (car.blockedTimer ?? 0) + simDt;
+      if (car.blockedTimer > 2.0) {
+        carSpeedMult = 0.42;
+      } else {
+        carSpeedMult = 0;
+      }
+    } else {
+      car.blockedTimer = 0;
+    }
+
+    if (carSpeedMult > 0) {
       const pts = car.loopType === 'coastal' ? CAR_EAST_LANE_POINTS : BUS_LANE_POINTS;
       const wp = pts[car.routeIndex % pts.length];
       const dx = wp.x - car.x;
       const dz = wp.z - car.z;
       const dist = Math.hypot(dx, dz);
-      if (dist < 1.6) {
+      if (dist < 1.8) {
         car.routeIndex = (car.routeIndex + 1) % pts.length;
       } else {
         const targetAngle = Math.atan2(dz, dx);
         let diff = targetAngle - car.angle;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        car.angle += diff * Math.min(1, simDt * 6.0);
-        const step = Math.min(dist, car.speed * simDt);
+        car.angle += diff * Math.min(1, simDt * 6.5);
+        const step = Math.min(dist, car.speed * carSpeedMult * simDt);
         car.x += (dx / dist) * step;
         car.z += (dz / dist) * step;
       }
@@ -1240,6 +1413,7 @@ export function stepSimulation(
         if (countOutdoorWalkers(state.npcs) < MAX_OUTSIDE_WALKERS) {
           const bldg = state.hitboxes.find((h) => h.id === npc.insideBuildingId);
           npc.insideBuildingId = null;
+          npc.insideFloor = 0;
           if (bldg && !isSpotBlocked(bldg.interactionSpotX, bldg.interactionSpotZ, state.hitboxes, 0.5)) {
             npc.x = bldg.interactionSpotX + (rng() - 0.5) * 1.5;
             npc.z = bldg.interactionSpotZ + (rng() - 0.5) * 1.5;
@@ -1256,7 +1430,7 @@ export function stepSimulation(
       continue;
     }
 
-    // Pause briefly and face nearby active human players waiting for chat
+    // Pause briefly only when explicitly greeted by a player ("Hi", "Hei", etc.)
     if ((npc.pauseForPlayerTimer ?? 0) > 0) {
       npc.pauseForPlayerTimer = (npc.pauseForPlayerTimer ?? 0) - simDt;
       const targetP = state.players.find(
@@ -1264,31 +1438,16 @@ export function stepSimulation(
       );
       if (
         !targetP ||
-        Math.hypot(targetP.x - npc.x, targetP.z - npc.z) > 8.5 ||
+        Math.hypot(targetP.x - npc.x, targetP.z - npc.z) > 12.0 ||
         npc.pauseForPlayerTimer <= 0
       ) {
         npc.pauseForPlayerTimer = 0;
         npc.pauseTargetPlayerId = null;
-        npc.playerPauseCooldown = 14;
+        npc.playerPauseCooldown = 4;
       } else {
         npc.vx = 0;
         npc.vz = 0;
         npc.facing = Math.atan2(targetP.x - npc.x, targetP.z - npc.z);
-        continue;
-      }
-    } else if (npc.state === 'walking' && (npc.playerPauseCooldown ?? 0) <= 0) {
-      const closeHuman = state.players.find(
-        (p) =>
-          p.isHumanControlled &&
-          p.activity === 'walking' &&
-          Math.hypot(p.x - npc.x, p.z - npc.z) < 5.5,
-      );
-      if (closeHuman) {
-        npc.pauseForPlayerTimer = 6.5;
-        npc.pauseTargetPlayerId = closeHuman.playerId;
-        npc.vx = 0;
-        npc.vz = 0;
-        npc.facing = Math.atan2(closeHuman.x - npc.x, closeHuman.z - npc.z);
         continue;
       }
     }
@@ -1380,17 +1539,31 @@ export function stepSimulation(
           npc.thoughtEn = react.en;
           npc.thoughtTimer = 12;
         } else if (hb.kind === 'building' || hb.kind === 'house') {
-          // Enter building/house ~55% of the time (disappear indoors!) or study outside
+          // Enter building/house ~58% of the time
           if (rng() < 0.58) {
             npc.state = 'inside_building';
             npc.insideBuildingId = hb.id;
-            npc.x = hb.x;
-            npc.z = hb.z;
+            const spec = getInteriorCatalog(state.hitboxes)[hb.id];
+            if (spec) {
+              const spot = pickNpcInteriorSpot(hb, spec, state.tickCount + i);
+              npc.x = spot.x;
+              npc.z = spot.z;
+              npc.insideFloor = spot.floor;
+              npc.facing = spot.facing;
+              npc.thoughtNo = `[${spot.code}] På ${spot.label} i ${hb.labelNo}.`;
+              npc.thoughtEn = `[${spot.code}] Using ${spot.label} inside ${hb.labelNo}.`;
+              npc.currentWillNo = `Inne i ${hb.labelNo} (${spot.code})`;
+              npc.currentWillEn = `Inside ${hb.label} · ${spot.code}`;
+            } else {
+              npc.x = hb.x;
+              npc.z = hb.z;
+              npc.insideFloor = 0;
+              npc.thoughtNo = 'Inne og jobber litt.';
+              npc.thoughtEn = 'Studying indoors.';
+              npc.currentWillNo = `Inne i ${hb.labelNo}`;
+              npc.currentWillEn = `Inside ${hb.label}`;
+            }
             npc.stateTimer = 10 + rng() * 14;
-            npc.currentWillNo = `Inne i ${hb.labelNo}`;
-            npc.currentWillEn = `Inside ${hb.label}`;
-            npc.thoughtNo = 'Inne og jobber litt.';
-            npc.thoughtEn = 'Studying indoors.';
             npc.thoughtTimer = 12;
           } else {
             npc.state = 'studying';
@@ -1457,20 +1630,34 @@ export function stepSimulation(
     npc.x = resolved.x;
     npc.z = resolved.z;
 
-    // Stuck-recovery failsafe: if displacement over 1.8s is tiny, pick a fresh unobstructed route!
+    // Stuck-recovery failsafe: if displacement over 1.4s is tiny, nudge around obstacle or re-route cleanly
     npc.stuckTimer += simDt;
-    if (npc.stuckTimer >= 1.8) {
+    if (npc.stuckTimer >= 1.4) {
       const movedDist = Math.hypot(npc.x - npc.lastCheckX, npc.z - npc.lastCheckZ);
       npc.lastCheckX = npc.x;
       npc.lastCheckZ = npc.z;
       npc.stuckTimer = 0;
-      if (movedDist < 0.55) {
+      if (movedDist < 0.65) {
         if (isSpotBlocked(npc.x, npc.z, state.hitboxes, 0.35)) {
           const safe = getSafeWalkPoint(rng, state.hitboxes);
           npc.x = safe.x;
           npc.z = safe.z;
+          chooseNextGoal(npc, state.hitboxes, state.npcs, state.activeEvent, rng, state.tickCount + i + 31, state.weather, state.cars, state.simMinuteOfDay);
+          continue;
         }
-        chooseNextGoal(npc, state.hitboxes, state.npcs, state.activeEvent, rng, state.tickCount + i + 31, state.weather, state.cars);
+        // Try skipping a congested intermediate waypoint first, otherwise pick a fresh goal
+        if (npc.waypoints.length > 1) {
+          npc.waypoints.shift();
+          const sideSign = i % 2 === 0 ? 1 : -1;
+          const tangentX = -dirZ * sideSign * 0.9;
+          const tangentZ = dirX * sideSign * 0.9;
+          if (!isSpotBlocked(npc.x + tangentX, npc.z + tangentZ, state.hitboxes, 0.35)) {
+            npc.x += tangentX;
+            npc.z += tangentZ;
+          }
+        } else {
+          chooseNextGoal(npc, state.hitboxes, state.npcs, state.activeEvent, rng, state.tickCount + i + 31, state.weather, state.cars, state.simMinuteOfDay);
+        }
         continue;
       }
     }
@@ -1689,8 +1876,13 @@ function applyMovedOffsetsToHitboxes(state: SimulationState): void {
   }
 }
 
-export function isEntityMovable(ref: SelectedEntityRef, hitboxes: EntityHitbox[]): boolean {
-  if (!ref || ref.type === 'player') return false;
+export function isEntityMovable(
+  ref: SelectedEntityRef,
+  hitboxes: EntityHitbox[],
+  allowPlayers = false,
+): boolean {
+  if (!ref) return false;
+  if (ref.type === 'player') return allowPlayers;
   if (ref.type === 'npc' || ref.type === 'bus' || ref.type === 'car' || ref.type === 'bike') {
     return true;
   }
@@ -1708,16 +1900,38 @@ export function isEntityMovable(ref: SelectedEntityRef, hitboxes: EntityHitbox[]
   return true;
 }
 
-export function isEntityDeletable(ref: SelectedEntityRef, hitboxes: EntityHitbox[]): boolean {
-  return isEntityMovable(ref, hitboxes);
+export function isEntityDeletable(
+  ref: SelectedEntityRef,
+  hitboxes: EntityHitbox[],
+  allowPlayers = false,
+): boolean {
+  return isEntityMovable(ref, hitboxes, allowPlayers);
 }
 
 export function deletedEntityCheck(state: SimulationState, id: string): boolean {
   return state.deletedEntityIds.includes(id);
 }
 
-export function deleteWorldEntity(state: SimulationState, ref: SelectedEntityRef): boolean {
-  if (!ref || !isEntityDeletable(ref, state.hitboxes)) return false;
+export function deleteWorldEntity(
+  state: SimulationState,
+  ref: SelectedEntityRef,
+  allowPlayers = false,
+): boolean {
+  if (!ref || !isEntityDeletable(ref, state.hitboxes, allowPlayers)) return false;
+
+  if (ref.type === 'player') {
+    const idx = state.players.findIndex((p) => p.playerId === ref.id);
+    if (idx === -1) return false;
+    const removed = state.players[idx];
+    for (const car of state.cars) {
+      if (car.drivenByPlayerId === removed.playerId) car.drivenByPlayerId = null;
+    }
+    for (const bike of state.bikes) {
+      if (bike.riddenByPlayerId === removed.playerId) bike.riddenByPlayerId = null;
+    }
+    state.players.splice(idx, 1);
+    return true;
+  }
 
   if (ref.type === 'npc') {
     const idx = state.npcs.findIndex((n) => n.id === ref.id);
@@ -1952,11 +2166,44 @@ export function moveWorldEntity(
   ref: SelectedEntityRef,
   x: number,
   z: number,
+  allowPlayers = false,
 ): boolean {
-  if (!ref || !isEntityMovable(ref, state.hitboxes)) return false;
+  if (!ref || !isEntityMovable(ref, state.hitboxes, allowPlayers)) return false;
   if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
   const nx = Math.round(Math.max(-124, Math.min(124, x)) * 10) / 10;
   const nz = Math.round(Math.max(-124, Math.min(124, z)) * 10) / 10;
+
+  if (ref.type === 'player') {
+    const player = state.players.find((p) => p.playerId === ref.id);
+    if (!player) return false;
+    if (isWaterPoint(nx, nz)) return false;
+    exitPlayerCurrentActivity(state, player);
+    const resolved = resolveWalkerAtPoint(
+      nx,
+      nz,
+      0.38,
+      player.playerId,
+      state.hitboxes,
+      state.npcs,
+      state.buses,
+      state.cars,
+      state.bikes,
+      state.players,
+    );
+    player.x = resolved.x;
+    player.z = resolved.z;
+    player.netX = resolved.x;
+    player.netZ = resolved.z;
+    player.targetX = resolved.x;
+    player.targetZ = resolved.z;
+    player.waypoints = [];
+    player.vx = 0;
+    player.vz = 0;
+    player.arrivalProgress = 1;
+    player.activity = player.isHumanControlled ? 'walking' : 'npc_takeover';
+    player.updatedMs = Date.now();
+    return true;
+  }
 
   if (ref.type === 'npc') {
     const npc = state.npcs.find((n) => n.id === ref.id);
@@ -2168,14 +2415,8 @@ export function randomizePlayerGoal(seed?: number): {
 }
 
 export function randomizePersonality(seed?: number): PersonalityTraits {
-  const rng = mulberry32(seed ?? Math.floor(Math.random() * 1e9));
-  return {
-    extraversion: Math.round((0.2 + rng() * 0.78) * 100) / 100,
-    conscientiousness: Math.round((0.2 + rng() * 0.78) * 100) / 100,
-    curiosity: Math.round((0.2 + rng() * 0.78) * 100) / 100,
-    spontaneity: Math.round((0.2 + rng() * 0.78) * 100) / 100,
-    dramaProneness: Math.round((0.15 + rng() * 0.75) * 100) / 100,
-  };
+  const s = seed ?? Math.floor(Math.random() * 1e9);
+  return mbtiToPersonality(randomizeMbti(s), s);
 }
 
 export function randomizeAppearance(
@@ -2237,12 +2478,16 @@ export function spawnHumanPlayer(
   skipArrival = false,
 ): HumanPlayerState {
   const startPose = sampleArrivalRoute(0);
-  const spawnX = skipArrival ? 4.2 : startPose.x;
-  const spawnZ = skipArrival ? 34.0 : startPose.z;
+  // By default new players wake inside the Forest Setup Cabin (Skogshytta) until Mirror + Diary are completed
+  const spawnInCabin = !skipArrival;
+  const spawnX = spawnInCabin ? 20 : 4.2;
+  const spawnZ = spawnInCabin ? -113.8 : 34.0;
 
   const existingIdx = state.players.findIndex((p) => p.playerId === profile.playerId);
   const player: HumanPlayerState = {
     ...profile,
+    hasConfiguredLooks: skipArrival ? true : Boolean(profile.hasConfiguredLooks),
+    hasConfiguredDiary: skipArrival ? true : Boolean(profile.hasConfiguredDiary),
     isHumanControlled: true,
     isLocal: true,
     ownerUid,
@@ -2250,23 +2495,47 @@ export function spawnHumanPlayer(
     z: spawnZ,
     vx: 0,
     vz: 0,
-    facing: 0,
+    facing: spawnInCabin ? Math.PI : 0,
     jumpY: 0,
     jumpVy: 0,
     walkDist: 0,
-    activity: skipArrival ? 'walking' : 'arriving_car',
-    activityTargetId: null,
+    activity: spawnInCabin ? 'inside_building' : 'walking',
+    activityTargetId: spawnInCabin ? 'bldg_setup_cabin' : null,
+    insideFloor: 0,
     activityTimer: 0,
     carSpeed: 0,
+    godModeUnlocked: false,
+    godModeActive: false,
+    isFlying: false,
+    heldBuildItem: null,
+    placeSwingTimer: 0,
     needs: { ...DEFAULT_PLAYER_NEEDS },
+    mood: evaluateMood({
+      needs: DEFAULT_PLAYER_NEEDS,
+      personality: profile.personality,
+      orientation: profile.orientation,
+      partnerId: null,
+      relationships: {},
+    }),
+    relationshipStatus: 'Single',
+    partnerId: null,
+    partnerName: null,
+    relationships: {},
     chatMessage: null,
     chatSentAtMs: 0,
     arrivalProgress: skipArrival ? 1 : 0,
     arrivalCarX: startPose.x,
     arrivalCarZ: startPose.z,
     arrivalCarAngle: startPose.angle,
-    thoughtNo: 'Endelig på campus i Ålesund!',
-    thoughtEn: 'Finally arriving at NTNU Ålesund!',
+    thoughtNo: spawnInCabin
+      ? 'Sjekk speilet og dagboka for å åpne den grønne døren!'
+      : 'Endelig på campus i Ålesund!',
+    thoughtEn: spawnInCabin
+      ? 'Check the Mirror & Diary to unlock the green door!'
+      : 'Finally arriving at NTNU Ålesund!',
+    speechNo: null,
+    speechEn: null,
+    speechTimer: 0,
     targetX: spawnX,
     targetZ: spawnZ,
     waypoints: [],
@@ -2285,11 +2554,15 @@ export function spawnHumanPlayer(
     category: 'study',
     npcIds: [],
     npcNames: profile.name,
-    textNo: `${profile.name} ankom NTNU Ålesund med bil!`,
-    textEn: `${profile.name} just arrived at NTNU Ålesund by car!`,
+    textNo: spawnInCabin
+      ? `${profile.name} våknet opp i Skogshytta og gjør seg klar for NTNU!`
+      : `${profile.name} ankom NTNU Ålesund!`,
+    textEn: spawnInCabin
+      ? `${profile.name} arrived at the Forest Setup Cabin to prepare for NTNU!`
+      : `${profile.name} just arrived at NTNU Ålesund!`,
     simTimeLabel: formatSimTime(state.simMinuteOfDay),
-    worldX: 4.2,
-    worldZ: 34.0,
+    worldX: spawnX,
+    worldZ: spawnZ,
     createdMs: Date.now(),
   });
   return player;
@@ -2314,8 +2587,122 @@ export function updateHumanPlayerProfile(
   if (patch.personality !== undefined) player.personality = { ...patch.personality };
   if (patch.appearance !== undefined) player.appearance = { ...patch.appearance };
   if (patch.outfitId !== undefined) player.outfitId = patch.outfitId;
+  if (patch.hasConfiguredLooks !== undefined) player.hasConfiguredLooks = patch.hasConfiguredLooks;
+  if (patch.hasConfiguredDiary !== undefined) player.hasConfiguredDiary = patch.hasConfiguredDiary;
   player.updatedMs = Date.now();
   return player;
+}
+
+export function canExitSetupCabin(player: Pick<HumanPlayerState, 'hasConfiguredLooks' | 'hasConfiguredDiary'>): boolean {
+  return Boolean(player.hasConfiguredLooks && player.hasConfiguredDiary);
+}
+
+export function completeCabinLooks(
+  state: SimulationState,
+  playerId: string,
+  patch: Partial<Pick<HumanPlayerProfile, 'appearance' | 'outfitId' | 'gender'>>,
+): HumanPlayerState | null {
+  const player = updateHumanPlayerProfile(state, playerId, {
+    ...patch,
+    hasConfiguredLooks: true,
+  });
+  if (!player) return null;
+  player.thoughtNo = player.hasConfiguredDiary
+    ? 'Speil og dagbok klare! Den grønne døren lyser nå!'
+    : 'Stilen er satt! Skriv i dagboka neste.';
+  player.thoughtEn = player.hasConfiguredDiary
+    ? 'Looks & Diary complete! The green cabin door is now unlocked!'
+    : 'Looks saved! Next, fill out the cabin Diary.';
+  return player;
+}
+
+export function completeCabinDiary(
+  state: SimulationState,
+  playerId: string,
+  patch: Partial<
+    Pick<
+      HumanPlayerProfile,
+      'age' | 'birthday' | 'orientation' | 'role' | 'roleNo' | 'lifeGoalEn' | 'lifeGoalNo' | 'personality' | 'name' | 'gender'
+    >
+  >,
+): HumanPlayerState | null {
+  const player = updateHumanPlayerProfile(state, playerId, {
+    ...patch,
+    hasConfiguredDiary: true,
+  });
+  if (!player) return null;
+  player.thoughtNo = player.hasConfiguredLooks
+    ? 'Dagbok og speil klare! Gå ut gjennom den grønne døren!'
+    : 'Dagbok utfylt! Sjekk speilet for å velge antrekk.';
+  player.thoughtEn = player.hasConfiguredLooks
+    ? 'Diary & Looks complete! Head out the glowing green door!'
+    : 'Diary signed! Next, check the vanity mirror to set your looks.';
+  return player;
+}
+
+export function triggerCabinDeparture(state: SimulationState, player: HumanPlayerState): void {
+  const startPose = sampleArrivalRoute(0.01);
+  player.activity = 'arriving_car';
+  player.activityTargetId = null;
+  player.insideFloor = 0;
+  player.indoorAction = null;
+  player.arrivalProgress = 0.01;
+  player.arrivalCarX = startPose.x;
+  player.arrivalCarZ = startPose.z;
+  player.arrivalCarAngle = startPose.angle;
+  player.x = startPose.x;
+  player.z = startPose.z;
+  player.facing = Math.atan2(Math.cos(startPose.angle), Math.sin(startPose.angle));
+  player.thoughtNo = 'Bilen henter meg fra Skogshytta til NTNU Ålesund!';
+  player.thoughtEn = 'Car is fetching me from the woods cabin to NTNU Ålesund!';
+  player.updatedMs = Date.now();
+}
+
+export function toggleGodModeFlight(player: HumanPlayerState): boolean {
+  if (!player.godModeActive) return false;
+  player.isFlying = !player.isFlying;
+  if (player.isFlying) {
+    player.jumpY = Math.max(1.4, player.jumpY || 0);
+    player.jumpVy = 0;
+    player.thoughtNo = 'Svever fritt over Ålesund!';
+    player.thoughtEn = 'Soaring weightlessly above Ålesund!';
+  } else {
+    player.thoughtNo = 'Lander tilbake på campus.';
+    player.thoughtEn = 'Descending back toward campus.';
+  }
+  player.updatedMs = Date.now();
+  return player.isFlying;
+}
+
+export function placeGodModeItemInFront(
+  state: SimulationState,
+  player: HumanPlayerState,
+  itemType: BuiltItemType,
+  builderName?: string,
+): PlacedBuildItem | null {
+  if (!player.godModeActive || player.activity === 'inside_building') return null;
+  const placeX = player.x + Math.sin(player.facing) * 2.5;
+  const placeZ = player.z + Math.cos(player.facing) * 2.5;
+  const rot = Math.round(player.facing * 100) / 100;
+  const created = placeBuiltItem(state, itemType, placeX, placeZ, rot, builderName || player.name);
+  player.placeSwingTimer = 0.45;
+  if (created) {
+    player.thoughtNo = `Plasserte ${itemType.replace(/_/g, ' ')} med egne hender!`;
+    player.thoughtEn = `Placed ${itemType.replace(/_/g, ' ')} by hand!`;
+  }
+  player.updatedMs = Date.now();
+  return created;
+}
+
+export function leaveMortalBody(state: SimulationState, playerId: string): HumanPlayerState | null {
+  const player = state.players.find((p) => p.playerId === playerId);
+  if (!player) return null;
+  player.godModeActive = false;
+  player.isFlying = false;
+  player.heldBuildItem = null;
+  player.jumpY = 0;
+  player.jumpVy = 0;
+  return setPlayerHumanControl(state, playerId, false);
 }
 
 function exitPlayerCurrentActivity(state: SimulationState, player: HumanPlayerState): void {
@@ -2342,14 +2729,60 @@ function exitPlayerCurrentActivity(state: SimulationState, player: HumanPlayerSt
   } else if (player.activity === 'inside_building' && player.activityTargetId) {
     const hb = state.hitboxes.find((h) => h.id === player.activityTargetId);
     if (hb) {
-      player.x = hb.interactionSpotX;
-      player.z = hb.interactionSpotZ;
+      let bestDoorX = hb.interactionSpotX;
+      let bestDoorZ = hb.interactionSpotZ;
+      let bestDist = Infinity;
+      for (const door of hb.entrances || []) {
+        const d = Math.hypot(door.x - player.x, door.z - player.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestDoorX = door.x;
+          bestDoorZ = door.z;
+        }
+      }
+      player.x = bestDoorX;
+      player.z = bestDoorZ;
     }
+    player.indoorAction = null;
+    player.insideFloor = 0;
   }
   player.activity = 'walking';
   player.activityTargetId = null;
+  player.insideFloor = 0;
   player.activityTimer = 0;
+  player.indoorAction = null;
   player.carSpeed = 0;
+}
+
+export function exitIndoorBuilding(state: SimulationState, player: HumanPlayerState): boolean {
+  if (player.activity !== 'inside_building') return false;
+  exitPlayerCurrentActivity(state, player);
+  player.thoughtNo = 'Tilbake ut i frisk Ålesund-luft!';
+  player.thoughtEn = 'Stepped back outdoors onto campus!';
+  return true;
+}
+
+export function changeIndoorFloor(
+  state: SimulationState,
+  player: HumanPlayerState,
+  targetFloor: number,
+): boolean {
+  if (player.activity !== 'inside_building' || !player.activityTargetId) return false;
+  const hb = state.hitboxes.find((h) => h.id === player.activityTargetId);
+  const spec = hb ? getInteriorCatalog(state.hitboxes)[hb.id] : undefined;
+  if (!hb || !spec || !spec.levels[targetFloor]) return false;
+
+  const lvl = spec.levels[targetFloor];
+  player.insideFloor = targetFloor;
+  player.indoorAction = null;
+  player.activityTimer = 0;
+  const resolved = resolveIndoorPlayerPosition(hb, spec, player.x, player.z, 0.38, targetFloor);
+  player.x = resolved.x;
+  player.z = resolved.z;
+  player.thoughtNo = `Tok trappen/heisen til ${lvl.code} · ${lvl.nameNo}`;
+  player.thoughtEn = `Moved to ${lvl.code} · ${lvl.name}`;
+  player.updatedMs = Date.now();
+  return true;
 }
 
 export function setPlayerHumanControl(
@@ -2361,7 +2794,7 @@ export function setPlayerHumanControl(
   if (!player) return null;
 
   if (!humanControlled) {
-    // Switching back to Creator Mode -> AI takes over avatar autonomously
+    // Human stopped controlling -> autonomous NPC takeover begins
     exitPlayerCurrentActivity(state, player);
     player.isHumanControlled = false;
     player.activity = 'npc_takeover';
@@ -2369,17 +2802,27 @@ export function setPlayerHumanControl(
     player.waypoints = [];
     player.jumpY = 0;
     player.jumpVy = 0;
+    player.speechNo = null;
+    player.speechEn = null;
+    player.speechTimer = 0;
+    player.mood = evaluateMood(player);
     player.thoughtNo = 'Utforsker campus på egen hånd';
     player.thoughtEn = 'Exploring campus autonomously';
   } else {
+    // Human took control -> ALL autonomous NPC behavior freezes cleanly
     player.isHumanControlled = true;
     player.activity = 'walking';
     player.activityTargetId = null;
     player.waypoints = [];
     player.vx = 0;
     player.vz = 0;
+    player.stateTimer = 0;
     player.jumpY = 0;
     player.jumpVy = 0;
+    player.speechNo = null;
+    player.speechEn = null;
+    player.speechTimer = 0;
+    player.mood = evaluateMood(player);
     player.thoughtNo = 'Tilbake i kontroll!';
     player.thoughtEn = 'Back in control!';
   }
@@ -2396,24 +2839,146 @@ export function mergeRemotePlayers(
   for (const rp of remotePlayers) {
     byId.set(rp.playerId, rp);
   }
+  const existingById = new Map<string, HumanPlayerState>();
+  for (const p of state.players) {
+    existingById.set(p.playerId, p);
+  }
+
   const nextList: HumanPlayerState[] = [];
-  const existingLocal = localPlayerId
-    ? state.players.find((p) => p.playerId === localPlayerId)
-    : undefined;
+  const existingLocal = localPlayerId ? existingById.get(localPlayerId) : undefined;
   if (existingLocal) {
     nextList.push(existingLocal);
     byId.delete(existingLocal.playerId);
   }
   for (const rp of byId.values()) {
-    nextList.push({
-      ...rp,
-      jumpY: rp.jumpY ?? 0,
-      jumpVy: rp.jumpVy ?? 0,
-      needs: rp.needs ? { ...DEFAULT_PLAYER_NEEDS, ...rp.needs } : { ...DEFAULT_PLAYER_NEEDS },
-      isLocal: rp.playerId === localPlayerId,
-    });
+    const prev = existingById.get(rp.playerId);
+    const normalizedPersonality: PersonalityTraits = {
+      mbti: personalityToMbti(rp.personality),
+      extraversion: rp.personality?.extraversion ?? 0.5,
+      conscientiousness: rp.personality?.conscientiousness ?? 0.5,
+      curiosity: rp.personality?.curiosity ?? 0.5,
+      spontaneity: rp.personality?.spontaneity ?? 0.5,
+      dramaProneness: rp.personality?.dramaProneness ?? 0.5,
+    };
+    if (prev && rp.playerId !== localPlayerId) {
+      const mergedNeeds = rp.needs ? { ...DEFAULT_PLAYER_NEEDS, ...rp.needs } : prev.needs;
+      nextList.push({
+        ...rp,
+        personality: normalizedPersonality,
+        // Keep current interpolated visual pose while targeting newest network pose smoothly
+        x: prev.x,
+        z: prev.z,
+        facing: prev.facing,
+        walkDist: prev.walkDist,
+        netX: rp.x,
+        netZ: rp.z,
+        netFacing: rp.facing,
+        netVx: rp.vx,
+        netVz: rp.vz,
+        jumpY: rp.jumpY ?? prev.jumpY ?? 0,
+        jumpVy: rp.jumpVy ?? prev.jumpVy ?? 0,
+        needs: mergedNeeds,
+        mood: rp.mood || evaluateMood({ ...rp, needs: mergedNeeds, personality: normalizedPersonality }),
+        relationshipStatus: rp.relationshipStatus || prev.relationshipStatus || 'Single',
+        partnerId: rp.partnerId ?? prev.partnerId ?? null,
+        partnerName: rp.partnerName ?? prev.partnerName ?? null,
+        relationships: rp.relationships || prev.relationships || {},
+        hasConfiguredLooks: rp.hasConfiguredLooks ?? prev.hasConfiguredLooks,
+        hasConfiguredDiary: rp.hasConfiguredDiary ?? prev.hasConfiguredDiary,
+        godModeUnlocked: rp.godModeUnlocked ?? prev.godModeUnlocked,
+        godModeActive: rp.godModeActive ?? prev.godModeActive,
+        isLocal: false,
+      });
+    } else {
+      const mergedNeeds = rp.needs ? { ...DEFAULT_PLAYER_NEEDS, ...rp.needs } : { ...DEFAULT_PLAYER_NEEDS };
+      nextList.push({
+        ...rp,
+        personality: normalizedPersonality,
+        netX: rp.x,
+        netZ: rp.z,
+        netFacing: rp.facing,
+        netVx: rp.vx,
+        netVz: rp.vz,
+        jumpY: rp.jumpY ?? 0,
+        jumpVy: rp.jumpVy ?? 0,
+        needs: mergedNeeds,
+        mood: rp.mood || evaluateMood({ ...rp, needs: mergedNeeds, personality: normalizedPersonality }),
+        relationshipStatus: rp.relationshipStatus || 'Single',
+        partnerId: rp.partnerId ?? null,
+        partnerName: rp.partnerName ?? null,
+        relationships: rp.relationships || {},
+        isLocal: rp.playerId === localPlayerId,
+      });
+    }
   }
   state.players = nextList;
+}
+
+export function filterGuestPlayersToPurge<T extends { playerId: string; ownerUid?: string }>(
+  players: T[],
+  excludePlayerId?: string | null,
+): T[] {
+  return players.filter(
+    (p) => p.playerId !== excludePlayerId && (!p.ownerUid || p.ownerUid === 'guest'),
+  );
+}
+
+const GREETING_PATTERN =
+  /^(hi|hei|hello|hallo|hey|heia|yo|hola|god\s*morgen|god\s*dag)\b|\b(hi|hei|hello|hallo|hey|heia)\b/i;
+
+export function isGreetingMessage(text: string): boolean {
+  return GREETING_PATTERN.test(text.trim());
+}
+
+export function greetNpcFromPlayer(
+  state: SimulationState,
+  npcId: string,
+  targetPlayer?: { playerId?: string; x?: number; z?: number },
+  greeterName = 'Campus Visitor',
+): boolean {
+  const npc = state.npcs.find((n) => n.id === npcId);
+  if (!npc) return false;
+  if (
+    npc.state === 'riding_bus' ||
+    npc.state === 'driving_car' ||
+    npc.state === 'riding_bike'
+  ) {
+    return false;
+  }
+  const linkedPlayer =
+    targetPlayer?.playerId
+      ? state.players.find((p) => p.playerId === targetPlayer.playerId)
+      : undefined;
+  const px = targetPlayer?.x ?? linkedPlayer?.x;
+  const pz = targetPlayer?.z ?? linkedPlayer?.z;
+
+  npc.pauseForPlayerTimer = 10.0;
+  npc.pauseTargetPlayerId = targetPlayer?.playerId ?? null;
+  npc.playerPauseCooldown = 0;
+  npc.vx = 0;
+  npc.vz = 0;
+  if (typeof px === 'number' && typeof pz === 'number') {
+    npc.facing = Math.atan2(px - npc.x, pz - npc.z);
+  }
+  const reply = generatePlayerNpcReply(
+    npc,
+    greeterName,
+    'Hei!',
+    state.tickCount + 7,
+    state.simMinuteOfDay,
+    state.weather,
+  );
+  npc.speechNo = reply.no;
+  npc.speechEn = reply.en;
+  npc.speechTimer = 7.5;
+  npc.recentChatLog.unshift({
+    speaker: npc.name.split(' ')[0],
+    no: reply.no,
+    en: reply.en,
+    timeLabel: formatSimTime(state.simMinuteOfDay),
+  });
+  if (npc.recentChatLog.length > 8) npc.recentChatLog.length = 8;
+  return true;
 }
 
 export function sendPlayerChat(
@@ -2433,6 +2998,7 @@ export function sendPlayerChat(
   player.needs.social = Math.min(100, player.needs.social + 10);
   player.needs.fun = Math.min(100, player.needs.fun + 5);
 
+  const saidHi = isGreetingMessage(msg);
   const nearbyCandidates = state.npcs
     .filter((n) => isOutdoorWalker(n))
     .map((n) => ({ npc: n, d: Math.hypot(n.x - player.x, n.z - player.z) }))
@@ -2441,9 +3007,17 @@ export function sendPlayerChat(
 
   if (nearbyCandidates.length > 0) {
     const closest = nearbyCandidates[0].npc;
-    closest.pauseForPlayerTimer = 0;
-    closest.pauseTargetPlayerId = null;
-    closest.playerPauseCooldown = 12;
+    if (saidHi) {
+      closest.pauseForPlayerTimer = 10.0;
+      closest.pauseTargetPlayerId = player.playerId;
+      closest.playerPauseCooldown = 0;
+      closest.vx = 0;
+      closest.vz = 0;
+    } else {
+      closest.pauseForPlayerTimer = 0;
+      closest.pauseTargetPlayerId = null;
+      closest.playerPauseCooldown = 8;
+    }
     const reply = generatePlayerNpcReply(
       closest,
       player.name,
@@ -2557,6 +3131,42 @@ export function findNearestPlayerInteractable(
   }
   if (player.activity === 'inside_building' && player.activityTargetId) {
     const bldg = state.hitboxes.find((h) => h.id === player.activityTargetId);
+    const spec = bldg ? getInteriorCatalog(state.hitboxes)[bldg.id] : undefined;
+    if (bldg && spec) {
+      const target = findNearestInteriorTarget(bldg, spec, player.x, player.z, player.insideFloor ?? 0);
+      if (target.kind === 'furniture') {
+        const isCabinDoor = target.item.actionKind === 'cabin_door' && bldg.id === 'bldg_setup_cabin';
+        const doorReady = canExitSetupCabin(player);
+        return {
+          id: `${bldg.id}::${target.item.id}`,
+          kind: 'use_furniture',
+          label: target.item.label,
+          actionLabel: isCabinDoor
+            ? doorReady
+              ? 'Step Out Green Door · Ride to Campus'
+              : 'Door Locked — Set Mirror & Diary First'
+            : target.item.actionLabel,
+          dist: target.dist,
+          x: target.worldX,
+          z: target.worldZ,
+        };
+      }
+      const isSetupCabinExit = bldg.id === 'bldg_setup_cabin';
+      const cabinReady = canExitSetupCabin(player);
+      return {
+        id: bldg.id,
+        kind: 'exit_building',
+        label: bldg.label,
+        actionLabel: isSetupCabinExit
+          ? cabinReady
+            ? 'Step Out Green Door · Ride to Campus'
+            : 'Door Locked — Set Mirror & Diary First'
+          : target.door.label,
+        dist: target.dist,
+        x: target.worldX,
+        z: target.worldZ,
+      };
+    }
     return {
       id: player.activityTargetId,
       kind: 'exit_building',
@@ -2689,6 +3299,16 @@ export function findNearestPlayerInteractable(
         x: hb.x,
         z: hb.z,
       });
+    } else if (hb.kind === 'creator_dumpling' && d < 3.6) {
+      options.push({
+        id: hb.id,
+        kind: 'eat_dumpling',
+        label: hb.label,
+        actionLabel: 'Eat Mystic Dumpling (God Mode)',
+        dist: d,
+        x: hb.x,
+        z: hb.z,
+      });
     } else if (hb.kind === 'bench' && d < 3.0) {
       options.push({
         id: hb.id,
@@ -2754,6 +3374,25 @@ export function executePlayerInteraction(
     player.thoughtNo = 'Klar for å utforske campus!';
     player.thoughtEn = 'Ready to explore campus!';
     return { performed: true, message: 'Stepped out onto campus!' };
+  }
+
+  if (target.kind === 'exit_building' && player.activityTargetId === 'bldg_setup_cabin') {
+    if (!canExitSetupCabin(player)) {
+      const missing: string[] = [];
+      if (!player.hasConfiguredLooks) missing.push('Mirror (Looks)');
+      if (!player.hasConfiguredDiary) missing.push('Diary (Paper Info)');
+      return {
+        performed: true,
+        action: 'cabin_door_locked',
+        message: `Cabin door is locked — complete ${missing.join(' & ')} inside first!`,
+      };
+    }
+    triggerCabinDeparture(state, player);
+    return {
+      performed: true,
+      action: 'cabin_depart',
+      message: 'Green door unlocked! Car is fetching you from the woods to NTNU Ålesund!',
+    };
   }
 
   if (target.kind === 'exit_car' || target.kind === 'exit_bus' || target.kind === 'exit_bike' || target.kind === 'exit_building') {
@@ -2864,13 +3503,104 @@ export function executePlayerInteraction(
   if (target.kind === 'enter_building') {
     const hb = state.hitboxes.find((h) => h.id === target.id);
     if (!hb) return { performed: false, message: null };
+    const spec = getInteriorCatalog(state.hitboxes)[hb.id];
     player.activity = 'inside_building';
     player.activityTargetId = hb.id;
-    player.x = hb.x;
-    player.z = hb.z;
-    player.thoughtNo = `Inne i ${hb.labelNo}!`;
-    player.thoughtEn = `Inside ${hb.label}!`;
-    return { performed: true, message: `Entered ${hb.labelNo}` };
+    player.insideFloor = 0;
+    player.indoorAction = null;
+    if (spec) {
+      // Spawn just inside the nearest doorway (or spec default foyer) and avoid furniture collision
+      const rawSpawnX = hb.x + (target.x - hb.x) * 0.78;
+      const rawSpawnZ = hb.z + (target.z - hb.z) * 0.78;
+      const fallbackWorld = localToWorld(hb, spec.entryLocalX, spec.entryLocalZ);
+      const useDoor = Number.isFinite(rawSpawnX) && Number.isFinite(rawSpawnZ);
+      const resolved = resolveIndoorPlayerPosition(
+        hb,
+        spec,
+        useDoor ? rawSpawnX : fallbackWorld.x,
+        useDoor ? rawSpawnZ : fallbackWorld.z,
+        0.38,
+        0,
+      );
+      player.x = resolved.x;
+      player.z = resolved.z;
+      player.facing = Math.atan2(hb.x - player.x, hb.z - player.z);
+    } else {
+      player.x = hb.x;
+      player.z = hb.z;
+    }
+    player.thoughtNo = `Inne i ${hb.labelNo} (1F)!`;
+    player.thoughtEn = `Inside ${hb.label} · 1F!`;
+    return { performed: true, message: `Entered ${hb.labelNo} (1F)` };
+  }
+
+  if (target.kind === 'use_furniture') {
+    const [bldgId, furnId] = target.id.split('::');
+    const hb = state.hitboxes.find((h) => h.id === bldgId);
+    const spec = hb ? getInteriorCatalog(state.hitboxes)[hb.id] : undefined;
+    const curFloor = player.insideFloor ?? 0;
+    const item = spec ? getInteriorLevel(spec, curFloor).furniture.find((f) => f.id === furnId) : undefined;
+    if (!hb || !spec || !item) return { performed: false, message: null };
+
+    if ((item.actionKind === 'stairs_up' || item.actionKind === 'stairs_down') && typeof item.targetFloor === 'number') {
+      const changed = changeIndoorFloor(state, player, item.targetFloor);
+      if (!changed) return { performed: false, message: null };
+      return {
+        performed: true,
+        message: `${item.thoughtEn} (${floorCode(item.targetFloor)})`,
+        action: 'change_floor',
+      };
+    }
+
+    if (item.actionKind === 'mirror') {
+      player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+      player.thoughtNo = item.thoughtNo;
+      player.thoughtEn = item.thoughtEn;
+      return {
+        performed: true,
+        message: 'Opened Cabin Mirror — customize your looks & outfits!',
+        action: 'open_mirror',
+      };
+    }
+
+    if (item.actionKind === 'diary') {
+      player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+      player.thoughtNo = item.thoughtNo;
+      player.thoughtEn = item.thoughtEn;
+      return {
+        performed: true,
+        message: 'Opened Cabin Diary — set your bio, role & MBTI!',
+        action: 'open_diary',
+      };
+    }
+
+    if (item.actionKind === 'cabin_door') {
+      if (!canExitSetupCabin(player)) {
+        const missing: string[] = [];
+        if (!player.hasConfiguredLooks) missing.push('Mirror (Looks)');
+        if (!player.hasConfiguredDiary) missing.push('Diary (Paper Info)');
+        return {
+          performed: true,
+          action: 'cabin_door_locked',
+          message: `Cabin door is locked — complete ${missing.join(' & ')} inside first!`,
+        };
+      }
+      triggerCabinDeparture(state, player);
+      return {
+        performed: true,
+        action: 'cabin_depart',
+        message: 'Green door unlocked! Car is fetching you from the woods to NTNU Ålesund!',
+      };
+    }
+
+    player.indoorAction = item.actionKind;
+    player.activityTimer = 4.2;
+    player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+    applyFurnitureBoost(player, item);
+    player.mood = evaluateMood(player);
+    player.thoughtNo = item.thoughtNo;
+    player.thoughtEn = item.thoughtEn;
+    return { performed: true, message: item.thoughtEn, action: `furniture_${item.actionKind}` };
   }
 
   if (target.kind === 'open_wardrobe') {
@@ -2881,6 +3611,24 @@ export function executePlayerInteraction(
       performed: true,
       message: 'Opened Campus Wardrobe Tent!',
       action: 'open_wardrobe',
+    };
+  }
+
+  if (target.kind === 'eat_dumpling') {
+    player.activity = 'eating_dumpling';
+    player.activityTargetId = target.id;
+    player.activityTimer = 2.4;
+    player.godModeUnlocked = true;
+    player.godModeActive = true;
+    player.needs.hunger = 100;
+    player.needs.energy = 100;
+    player.needs.fun = 100;
+    player.thoughtNo = 'Den gyldne dumplingen ga gudemakt (Fly & Bygg)!';
+    player.thoughtEn = 'Mystic Golden Dumpling unlocked God Mode — Fly & Build with your own hands!';
+    return {
+      performed: true,
+      message: 'Mystic Golden Dumpling eaten! God Mode unlocked — Fly & Build-in-Hand!',
+      action: 'eat_dumpling',
     };
   }
 
@@ -2957,15 +3705,30 @@ export function stepHumanPlayers(
   for (let i = 0; i < state.players.length; i++) {
     const player = state.players[i];
     if (!player.needs) player.needs = { ...DEFAULT_PLAYER_NEEDS };
+    if (typeof player.needs.knowledge !== 'number') player.needs.knowledge = DEFAULT_PLAYER_NEEDS.knowledge;
+    if (typeof player.needs.nature !== 'number') player.needs.nature = DEFAULT_PLAYER_NEEDS.nature;
+    if (!player.relationships) player.relationships = {};
+    if (!player.relationshipStatus) player.relationshipStatus = 'Single';
+    if (player.speechTimer > 0) {
+      player.speechTimer = Math.max(0, player.speechTimer - simDt);
+      if (player.speechTimer <= 0) {
+        player.speechNo = null;
+        player.speechEn = null;
+      }
+    }
 
     // Expire overhead chat bubble after 8.5s
     if (player.chatMessage && nowMs - player.chatSentAtMs > 8500) {
       player.chatMessage = null;
     }
 
-    // 1. Arrival Drop-Off Sequence (sedan drives Borgundvegen -> Ankeret Plaza drop-off, then exits!)
+    if ((player.placeSwingTimer ?? 0) > 0) {
+      player.placeSwingTimer = Math.max(0, (player.placeSwingTimer ?? 0) - simDt);
+    }
+
+    // 1. Scenic Arrival Drop-Off Sequence (fetches from Cabin in the Woods -> Ankeret Plaza drop-off, then drives off)
     if (player.activity === 'arriving_car') {
-      player.arrivalProgress = Math.min(1, player.arrivalProgress + simDt * 0.14);
+      player.arrivalProgress = Math.min(1, player.arrivalProgress + simDt * 0.048);
       const carPose = sampleArrivalRoute(player.arrivalProgress);
       player.arrivalCarX = carPose.x;
       player.arrivalCarZ = carPose.z;
@@ -2974,8 +3737,8 @@ export function stepHumanPlayers(
       player.z = carPose.z;
       player.facing = Math.atan2(Math.cos(carPose.angle), Math.sin(carPose.angle));
 
-      // Drop-off stop around index 7/11 (~progress 0.62) outside Ankeret Plaza
-      if (player.arrivalProgress >= 0.62) {
+      // Drop-off stop outside Ankeret Plaza (index 5 = 0.556)
+      if (player.arrivalProgress >= 0.56) {
         player.activity = 'walking';
         player.x = Math.min(120, Math.max(-90, carPose.x - Math.sin(carPose.angle) * 2.4));
         player.z = Math.min(120, Math.max(-120, carPose.z + Math.cos(carPose.angle) * 2.4));
@@ -2988,115 +3751,214 @@ export function stepHumanPlayers(
 
     // Continue animating drop-off car driving off north cleanly after drop-off
     if (player.arrivalProgress > 0 && player.arrivalProgress < 1) {
-      player.arrivalProgress = Math.min(1, player.arrivalProgress + simDt * 0.18);
+      player.arrivalProgress = Math.min(1, player.arrivalProgress + simDt * 0.055);
       const carPose = sampleArrivalRoute(player.arrivalProgress);
       player.arrivalCarX = carPose.x;
       player.arrivalCarZ = carPose.z;
       player.arrivalCarAngle = carPose.angle;
     }
 
-    // 2. Autonomous NPC Takeover (when user exits Play Mode back to Creator Mode)
-    if (!player.isHumanControlled || player.playerId !== localPlayerId) {
-      if (!player.isHumanControlled) {
-        if (player.waypoints.length === 0) {
-          player.stateTimer -= simDt;
-          if (player.stateTimer <= 0) {
-            const targetHb = pickInteractableByKind(
-              state.hitboxes,
-              ['plaza', 'vending', 'bench', 'building', 'boathouse', 'terrace'],
-              rng,
-            );
-            const dest = targetHb
-              ? { x: targetHb.interactionSpotX, z: targetHb.interactionSpotZ }
-              : getSafeWalkPoint(rng, state.hitboxes);
-            player.targetX = dest.x;
-            player.targetZ = dest.z;
-            player.waypoints = findCampusPath(player.x, player.z, dest.x, dest.z, state.hitboxes);
-            player.activity = 'npc_takeover';
-            player.stateTimer = 4 + rng() * 5;
-          }
+    // 2. Smooth 60fps Remote Human Interpolation OR Autonomous NPC Takeover
+    // Strict Rule: When a human is actively controlling (isHumanControlled === true), ALL autonomous NPC AI freezes!
+    if (player.isHumanControlled && player.playerId !== localPlayerId) {
+      player.waypoints = [];
+      if (player.netX !== undefined && player.netZ !== undefined) {
+        const dxNet = player.netX - player.x;
+        const dzNet = player.netZ - player.z;
+        const dNet = Math.hypot(dxNet, dzNet);
+        if (dNet > 14) {
+          player.x = player.netX;
+          player.z = player.netZ;
+          player.facing = player.netFacing ?? player.facing;
         } else {
-          const wp = player.waypoints[0];
-          const dx = wp.x - player.x;
-          const dz = wp.z - player.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist < 2.0) {
-            player.waypoints.shift();
-            player.vx = 0;
-            player.vz = 0;
-          } else {
-            const mx = dx / dist;
-            const mz = dz / dist;
-            const spd = 1.85;
-            player.vx = mx * spd;
-            player.vz = mz * spd;
-            player.x += player.vx * simDt;
-            player.z += player.vz * simDt;
-            player.walkDist += spd * simDt;
-            player.facing = Math.atan2(mx, mz);
-            const res = resolveWalkerAtPoint(
-              player.x,
-              player.z,
-              0.38,
-              player.playerId,
-              state.hitboxes,
-              state.npcs,
-              state.buses,
-              state.cars,
-              state.bikes,
-              state.players,
-            );
-            player.x = res.x;
-            player.z = res.z;
+          const alpha = Math.min(1, simDt * 14);
+          player.x += dxNet * alpha;
+          player.z += dzNet * alpha;
+          const moveStep = dNet * alpha;
+          if (moveStep > 0.005) player.walkDist += moveStep;
+          if (player.netFacing !== undefined) {
+            let df = player.netFacing - player.facing;
+            while (df > Math.PI) df -= Math.PI * 2;
+            while (df < -Math.PI) df += Math.PI * 2;
+            player.facing += df * alpha;
           }
         }
       }
       continue;
     }
 
-    // 3. Active Human-Controlled Needs, Jump Physics & Movement!
+    if (!player.isHumanControlled) {
+      // Autonomous NPC takeover ONLY runs after human stops controlling
+      player.needs.hunger = Math.max(12, player.needs.hunger - simDt * 0.14);
+      player.needs.energy = Math.max(14, player.needs.energy - simDt * 0.11);
+      player.needs.caffeine = Math.max(10, player.needs.caffeine - simDt * 0.18);
+      player.needs.social = Math.max(18, player.needs.social - simDt * 0.12);
+      player.needs.fun = Math.max(18, player.needs.fun - simDt * 0.1);
+      player.needs.knowledge = Math.min(100, Math.max(15, player.needs.knowledge + simDt * 0.08));
+      player.needs.nature = Math.min(100, Math.max(15, player.needs.nature + (player.x < -30 ? simDt * 0.28 : -simDt * 0.06)));
+      player.mood = evaluateMood(player);
+
+      if (player.waypoints.length === 0) {
+        player.stateTimer -= simDt;
+        if (player.stateTimer <= 0) {
+          const targetHb = pickInteractableByKind(
+            state.hitboxes,
+            ['plaza', 'vending', 'bench', 'building', 'boathouse', 'terrace'],
+            rng,
+          );
+          const dest = targetHb
+            ? { x: targetHb.interactionSpotX, z: targetHb.interactionSpotZ }
+            : getSafeWalkPoint(rng, state.hitboxes);
+          player.targetX = dest.x;
+          player.targetZ = dest.z;
+          player.waypoints = findCampusPath(player.x, player.z, dest.x, dest.z, state.hitboxes);
+          player.activity = 'npc_takeover';
+          player.stateTimer = 4 + rng() * 5;
+          if (targetHb) {
+            player.thoughtNo = `På vei til ${targetHb.labelNo}`;
+            player.thoughtEn = `Heading to ${targetHb.label}`;
+            player.needs.social = Math.min(100, player.needs.social + 4);
+            player.needs.energy = Math.min(100, player.needs.energy + 3);
+          }
+        }
+      } else {
+        const wp = player.waypoints[0];
+        const dx = wp.x - player.x;
+        const dz = wp.z - player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 2.0) {
+          player.waypoints.shift();
+          player.vx = 0;
+          player.vz = 0;
+        } else {
+          const mx = dx / dist;
+          const mz = dz / dist;
+          const spd = 1.85;
+          player.vx = mx * spd;
+          player.vz = mz * spd;
+          player.x += player.vx * simDt;
+          player.z += player.vz * simDt;
+          player.walkDist += spd * simDt;
+          player.facing = Math.atan2(mx, mz);
+          const res = resolveWalkerAtPoint(
+            player.x,
+            player.z,
+            0.38,
+            player.playerId,
+            state.hitboxes,
+            state.npcs,
+            state.buses,
+            state.cars,
+            state.bikes,
+            state.players,
+          );
+          player.x = res.x;
+          player.z = res.z;
+        }
+      }
+      continue;
+    }
+
+    // 3. Active Local Human-Controlled Needs, Jump Physics & Movement (AI behavior frozen!)
+    player.waypoints = [];
     player.needs.hunger = Math.max(4, player.needs.hunger - simDt * 0.22);
     player.needs.energy = Math.max(6, player.needs.energy - simDt * (input.sprint ? 0.34 : 0.16));
     player.needs.caffeine = Math.max(4, player.needs.caffeine - simDt * 0.26);
     player.needs.social = Math.max(6, player.needs.social - simDt * 0.18);
     player.needs.fun = Math.max(6, player.needs.fun - simDt * 0.15);
+    player.needs.knowledge = Math.max(6, player.needs.knowledge - simDt * 0.08);
+    player.needs.nature = Math.min(100, Math.max(6, player.needs.nature + (player.x < -30 ? simDt * 0.45 : -simDt * 0.1)));
 
     if (player.activity === 'drinking_coffee') {
       player.needs.caffeine = Math.min(100, player.needs.caffeine + simDt * 14);
       player.needs.hunger = Math.min(100, player.needs.hunger + simDt * 6);
-    } else if (player.activity === 'using_vending') {
+    } else if (player.activity === 'using_vending' || player.activity === 'eating_dumpling') {
       player.needs.hunger = Math.min(100, player.needs.hunger + simDt * 15);
       player.needs.caffeine = Math.min(100, player.needs.caffeine + simDt * 8);
-    } else if (player.activity === 'sitting' || player.activity === 'inside_building') {
+    } else if (player.activity === 'sitting') {
       player.needs.energy = Math.min(100, player.needs.energy + simDt * 12);
+    } else if (player.activity === 'inside_building') {
+      player.needs.energy = Math.min(100, player.needs.energy + simDt * 10);
+      player.needs.knowledge = Math.min(100, player.needs.knowledge + simDt * 11);
     } else if (player.activity === 'playing_ping_pong') {
       player.needs.fun = Math.min(100, player.needs.fun + simDt * 14);
       player.needs.social = Math.min(100, player.needs.social + simDt * 6);
     }
+    player.mood = evaluateMood(player);
 
     const canJump =
       player.activity === 'walking' ||
+      player.activity === 'inside_building' ||
       player.activity === 'npc_takeover' ||
       player.activity === 'using_vending' ||
+      player.activity === 'eating_dumpling' ||
       player.activity === 'drinking_coffee';
-    if (input.jump && canJump && (player.jumpY ?? 0) <= 0.01) {
-      player.jumpVy = 6.2;
-      player.activity = 'walking';
-      player.activityTimer = 0;
-    }
-    if ((player.jumpY ?? 0) > 0 || (player.jumpVy ?? 0) !== 0) {
-      player.jumpVy = (player.jumpVy ?? 0) - 17.5 * simDt;
-      player.jumpY = (player.jumpY ?? 0) + player.jumpVy * simDt;
-      if (player.jumpY <= 0) {
-        player.jumpY = 0;
+
+    if (player.godModeActive && canJump) {
+      if (input.jump) {
+        player.isFlying = true;
+        player.jumpY = Math.min(34, (player.jumpY ?? 0) + (input.sprint ? 13.0 : 8.5) * simDt);
         player.jumpVy = 0;
+        if (player.activity !== 'inside_building') {
+          player.activity = 'walking';
+          player.activityTimer = 0;
+        }
+      } else if (input.descend && (player.jumpY ?? 0) > 0) {
+        player.jumpY = Math.max(0, (player.jumpY ?? 0) - (input.sprint ? 13.0 : 8.5) * simDt);
+        player.jumpVy = 0;
+        if (player.jumpY <= 0.02) {
+          player.jumpY = 0;
+          player.isFlying = false;
+        }
+      } else if (!player.isFlying && ((player.jumpY ?? 0) > 0 || (player.jumpVy ?? 0) !== 0)) {
+        player.jumpVy = (player.jumpVy ?? 0) - 17.5 * simDt;
+        player.jumpY = (player.jumpY ?? 0) + player.jumpVy * simDt;
+        if (player.jumpY <= 0) {
+          player.jumpY = 0;
+          player.jumpVy = 0;
+        }
+      }
+    } else {
+      player.isFlying = false;
+      if (input.jump && canJump && (player.jumpY ?? 0) <= 0.01) {
+        // Noticeably higher jump when sprinting!
+        player.jumpVy = input.sprint ? 9.2 : 6.4;
+        if (player.activity !== 'inside_building') {
+          player.activity = 'walking';
+          player.activityTimer = 0;
+        } else {
+          player.indoorAction = null;
+        }
+      }
+      if ((player.jumpY ?? 0) > 0 || (player.jumpVy ?? 0) !== 0) {
+        player.jumpVy = (player.jumpVy ?? 0) - 17.5 * simDt;
+        player.jumpY = (player.jumpY ?? 0) + player.jumpVy * simDt;
+        if (player.jumpY <= 0) {
+          player.jumpY = 0;
+          player.jumpVy = 0;
+        }
       }
     }
 
     const inputMag = Math.hypot(input.moveX, input.moveZ);
     const hasInput = inputMag > 0.08;
-    const inX = hasInput ? input.moveX / inputMag : 0;
-    const inZ = hasInput ? input.moveZ / inputMag : 0;
+    const rawX = hasInput ? input.moveX / inputMag : 0;
+    const rawZ = hasInput ? input.moveZ / inputMag : 0;
+
+    // Rotate movement vector by cameraYaw when in FPS / camera-relative mode:
+    // rawZ = -1 (W / Up) moves along forward (sin(yaw), cos(yaw)), rawX = +1 (D / Right) moves along (-cos(yaw), sin(yaw))
+    let inX = rawX;
+    let inZ = rawZ;
+    if (hasInput && typeof input.cameraYaw === 'number' && Number.isFinite(input.cameraYaw)) {
+      const fwdX = Math.sin(input.cameraYaw);
+      const fwdZ = Math.cos(input.cameraYaw);
+      const rightX = -Math.cos(input.cameraYaw);
+      const rightZ = Math.sin(input.cameraYaw);
+      const forwardAmount = -rawZ;
+      const strafeAmount = rawX;
+      inX = fwdX * forwardAmount + rightX * strafeAmount;
+      inZ = fwdZ * forwardAmount + rightZ * strafeAmount;
+    }
 
     if (player.activity === 'driving_car' && player.activityTargetId) {
       const car = state.cars.find((c) => c.id === player.activityTargetId);
@@ -3179,11 +4041,56 @@ export function stepHumanPlayers(
       continue;
     }
 
-    if (player.activity === 'riding_bus' || player.activity === 'inside_building') {
+    if (player.activity === 'riding_bus') {
       continue;
     }
 
-    if (player.activity === 'using_vending' || player.activity === 'drinking_coffee') {
+    if (player.activity === 'inside_building' && player.activityTargetId) {
+      const bldg = state.hitboxes.find((h) => h.id === player.activityTargetId);
+      const spec = bldg ? getInteriorCatalog(state.hitboxes)[bldg.id] : undefined;
+      if (!bldg || !spec) {
+        player.activity = 'walking';
+        player.activityTargetId = null;
+        player.indoorAction = null;
+        continue;
+      }
+      if (player.indoorAction) {
+        player.activityTimer -= simDt;
+        if (player.activityTimer <= 0 || hasInput) {
+          player.indoorAction = null;
+          player.activityTimer = 0;
+        }
+      }
+      if (hasInput) {
+        const speed = input.sprint ? 5.2 : 3.2;
+        player.vx = inX * speed;
+        player.vz = inZ * speed;
+        player.x += player.vx * simDt;
+        player.z += player.vz * simDt;
+        player.walkDist += speed * simDt;
+        player.facing = Math.atan2(inX, inZ);
+        const resolved = resolveIndoorPlayerPosition(
+          bldg,
+          spec,
+          player.x,
+          player.z,
+          0.38,
+          player.insideFloor ?? 0,
+        );
+        player.x = resolved.x;
+        player.z = resolved.z;
+      } else {
+        player.vx = 0;
+        player.vz = 0;
+      }
+      continue;
+    }
+
+    if (
+      player.activity === 'using_vending' ||
+      player.activity === 'drinking_coffee' ||
+      player.activity === 'eating_dumpling'
+    ) {
       player.activityTimer -= simDt;
       if (player.activityTimer <= 0 || hasInput) {
         player.activity = 'walking';
@@ -3201,29 +4108,35 @@ export function stepHumanPlayers(
       }
     }
 
-    // Standard Walking Movement
+    // Standard Walking Movement (or Free Aerial Flight when God Mode flying above rooftops!)
     if (hasInput) {
-      const speed = input.sprint ? 5.6 : 3.3;
+      const flyingHigh = Boolean(player.godModeActive && player.isFlying && (player.jumpY ?? 0) > 2.4);
+      const speed = flyingHigh ? (input.sprint ? 16.0 : 9.8) : input.sprint ? 5.6 : 3.3;
       player.vx = inX * speed;
       player.vz = inZ * speed;
       player.x += player.vx * simDt;
       player.z += player.vz * simDt;
-      player.walkDist += speed * simDt;
+      player.walkDist += (flyingHigh ? 0 : speed * simDt);
       player.facing = Math.atan2(inX, inZ);
-      const res = resolveWalkerAtPoint(
-        player.x,
-        player.z,
-        0.38,
-        player.playerId,
-        state.hitboxes,
-        state.npcs,
-        state.buses,
-        state.cars,
-        state.bikes,
-        state.players,
-      );
-      player.x = res.x;
-      player.z = res.z;
+      if (flyingHigh) {
+        player.x = Math.max(-126, Math.min(126, player.x));
+        player.z = Math.max(-126, Math.min(126, player.z));
+      } else {
+        const res = resolveWalkerAtPoint(
+          player.x,
+          player.z,
+          0.38,
+          player.playerId,
+          state.hitboxes,
+          state.npcs,
+          state.buses,
+          state.cars,
+          state.bikes,
+          state.players,
+        );
+        player.x = res.x;
+        player.z = res.z;
+      }
     } else {
       player.vx = 0;
       player.vz = 0;
@@ -3523,6 +4436,16 @@ export function applyRemoteWorldSummary(
         npc.mood = MOODS_ORDER[mIdx] || npc.mood;
         npc.ridingBusId = busIdx >= 0 && state.buses[busIdx] ? state.buses[busIdx].id : null;
         npc.busSeatIndex = seatIdx;
+        if (nextState === 'inside_building') {
+          const hitBldg = state.hitboxes.find(
+            (h) =>
+              (h.kind === 'building' || h.kind === 'house' || h.kind === 'boathouse') &&
+              resolveCircleVsOBB(npc.x, npc.z, 0.3, h.x, h.z, h.halfW, h.halfD, h.angle) !== null,
+          );
+          if (hitBldg) npc.insideBuildingId = hitBldg.id;
+        } else {
+          npc.insideBuildingId = null;
+        }
         npc.thoughtNo = thNo;
         npc.thoughtEn = thEn;
 
@@ -3541,3 +4464,81 @@ export function applyRemoteWorldSummary(
     // ignore malformed remote summary gracefully
   }
 }
+
+export interface GemmaConverseInput {
+  replyNo: string;
+  replyEn: string;
+  speakerMood?: MoodType;
+  memoryNote: string;
+  chimeInNo?: string;
+  chimeInEn?: string;
+  deltaAffinity: number;
+}
+
+export function applyGemmaConversation(
+  state: SimulationState,
+  npcId: string,
+  partnerName: string,
+  result: GemmaConverseInput,
+  bystanderNpcId?: string | null,
+): boolean {
+  const npc = state.npcs.find((n) => n.id === npcId);
+  if (!npc) return false;
+
+  const timeLabel = formatSimTime(state.simMinuteOfDay);
+  npc.speechNo = result.replyNo.slice(0, 95);
+  npc.speechEn = result.replyEn.slice(0, 95);
+  npc.speechTimer = 8.5;
+  if (result.speakerMood && MOODS_ORDER.includes(result.speakerMood)) {
+    npc.mood = result.speakerMood;
+  }
+  npc.willSource = 'gemma4';
+  npc.aiBrainUpdatedMs = Date.now();
+
+  if (!npc.lifeMemories) npc.lifeMemories = [];
+  if (result.memoryNote) {
+    npc.lifeMemories.unshift(result.memoryNote.slice(0, 110));
+    if (npc.lifeMemories.length > 10) npc.lifeMemories.length = 10;
+  }
+
+  npc.recentChatLog.unshift({
+    speaker: npc.name.split(' ')[0],
+    no: npc.speechNo,
+    en: npc.speechEn,
+    timeLabel,
+  });
+  if (npc.recentChatLog.length > 8) npc.recentChatLog.length = 8;
+
+  if (bystanderNpcId && result.chimeInNo && result.chimeInEn) {
+    const bystander = state.npcs.find((n) => n.id === bystanderNpcId);
+    if (bystander) {
+      bystander.speechNo = result.chimeInNo.slice(0, 85);
+      bystander.speechEn = result.chimeInEn.slice(0, 85);
+      bystander.speechTimer = 7.5;
+      bystander.willSource = 'gemma4';
+      bystander.recentChatLog.unshift({
+        speaker: bystander.name.split(' ')[0],
+        no: bystander.speechNo,
+        en: bystander.speechEn,
+        timeLabel,
+      });
+      if (bystander.recentChatLog.length > 8) bystander.recentChatLog.length = 8;
+    }
+  }
+
+  // Record in story feed for live campus immersion
+  addStory(state, {
+    id: `gemma_chat_${Date.now()}_${npc.id}`,
+    category: 'coffee',
+    npcIds: [npc.id],
+    npcNames: `${npc.name} & ${partnerName}`,
+    textNo: `${npc.name.split(' ')[0]} svarte ${partnerName}: «${npc.speechNo}»`,
+    textEn: `${npc.name.split(' ')[0]} told ${partnerName}: "${npc.speechEn}"`,
+    simTimeLabel: timeLabel,
+    worldX: npc.x,
+    worldZ: npc.z,
+    createdMs: Date.now(),
+  });
+  return true;
+}
+

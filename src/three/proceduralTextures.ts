@@ -9,6 +9,9 @@ export interface CampusTextureSet {
   facadeWood: THREE.CanvasTexture;
   waterBump: THREE.CanvasTexture;
   shadowDisc: THREE.CanvasTexture;
+  woodFloor: THREE.CanvasTexture;
+  slateFloor: THREE.CanvasTexture;
+  basementConcrete: THREE.CanvasTexture;
 }
 
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -86,11 +89,18 @@ export function createCampusTextures(maxAnisotropy: number): CampusTextureSet {
   asphalt.repeat.set(8, 8);
   asphalt.anisotropy = maxAnisotropy;
 
-  // 4. Warm Stone Courtyard Paver Texture
+  // 4. Warm Matte Nordic Granite Courtyard Paver Texture (rich mid-dark tone — zero glare!)
   const [plazaCanvas, pCtx] = makeCanvas(256, 256);
-  pCtx.fillStyle = '#c8c2b4';
+  pCtx.fillStyle = '#837c71';
   pCtx.fillRect(0, 0, 256, 256);
-  pCtx.strokeStyle = 'rgba(90, 86, 78, 0.22)';
+  for (let py = 0; py < 256; py += 32) {
+    for (let px = 0; px < 256; px += 32) {
+      const shade = ((px * 7 + py * 13) % 18) - 9;
+      pCtx.fillStyle = `rgb(${128 + shade}, ${121 + shade}, ${110 + shade})`;
+      pCtx.fillRect(px + 1, py + 1, 30, 30);
+    }
+  }
+  pCtx.strokeStyle = 'rgba(42, 39, 34, 0.36)';
   pCtx.lineWidth = 2;
   for (let y = 0; y <= 256; y += 32) {
     pCtx.beginPath();
@@ -187,6 +197,78 @@ export function createCampusTextures(maxAnisotropy: number): CampusTextureSet {
   const shadowDisc = new THREE.CanvasTexture(shCanvas);
   shadowDisc.colorSpace = THREE.SRGBColorSpace;
 
+  // 9. Matte Interior Nordic Oak Plank Floor
+  const [woodFloorCanvas, wfCtx] = makeCanvas(256, 256);
+  wfCtx.fillStyle = '#8b6a4b';
+  wfCtx.fillRect(0, 0, 256, 256);
+  for (let row = 0; row < 8; row++) {
+    const py = row * 32;
+    const tone = (row % 3) * 7 - 7;
+    wfCtx.fillStyle = `rgb(${139 + tone}, ${106 + tone}, ${75 + tone})`;
+    wfCtx.fillRect(0, py, 256, 31);
+    wfCtx.fillStyle = 'rgba(40, 24, 12, 0.22)';
+    wfCtx.fillRect(0, py + 31, 256, 1);
+    const seamX = (row % 2) * 64 + 64;
+    wfCtx.fillRect(seamX, py, 2, 32);
+    wfCtx.fillRect((seamX + 128) % 256, py, 2, 32);
+  }
+  const woodFloor = new THREE.CanvasTexture(woodFloorCanvas);
+  woodFloor.colorSpace = THREE.SRGBColorSpace;
+  woodFloor.wrapS = THREE.RepeatWrapping;
+  woodFloor.wrapT = THREE.RepeatWrapping;
+  woodFloor.repeat.set(4, 4);
+  woodFloor.anisotropy = maxAnisotropy;
+
+  // 10. Matte Architectural Slate Tile Floor
+  const [slateCanvas, slCtx] = makeCanvas(256, 256);
+  slCtx.fillStyle = '#5c6673';
+  slCtx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 64) {
+    for (let x = 0; x < 256; x += 64) {
+      const s = ((x * 3 + y * 5) % 14) - 7;
+      slCtx.fillStyle = `rgb(${92 + s}, ${102 + s}, ${115 + s})`;
+      slCtx.fillRect(x + 2, y + 2, 60, 60);
+    }
+  }
+  slCtx.strokeStyle = 'rgba(22, 28, 36, 0.42)';
+  slCtx.lineWidth = 2;
+  for (let i = 0; i <= 256; i += 64) {
+    slCtx.beginPath();
+    slCtx.moveTo(0, i);
+    slCtx.lineTo(256, i);
+    slCtx.stroke();
+    slCtx.beginPath();
+    slCtx.moveTo(i, 0);
+    slCtx.lineTo(i, 256);
+    slCtx.stroke();
+  }
+  const slateFloor = new THREE.CanvasTexture(slateCanvas);
+  slateFloor.colorSpace = THREE.SRGBColorSpace;
+  slateFloor.wrapS = THREE.RepeatWrapping;
+  slateFloor.wrapT = THREE.RepeatWrapping;
+  slateFloor.repeat.set(4, 4);
+  slateFloor.anisotropy = maxAnisotropy;
+
+  // 11. Matte Poured Basement Concrete Floor
+  const [baseCanvas, bCtx] = makeCanvas(256, 256);
+  bCtx.fillStyle = '#474f5b';
+  bCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2400; i++) {
+    const x = (i * 59) % 256;
+    const y = (i * 107) % 256;
+    bCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.1)';
+    bCtx.fillRect(x, y, 2, 2);
+  }
+  bCtx.strokeStyle = 'rgba(20, 24, 30, 0.45)';
+  bCtx.lineWidth = 2;
+  bCtx.strokeRect(1, 1, 254, 254);
+  const basementConcrete = new THREE.CanvasTexture(baseCanvas);
+  basementConcrete.colorSpace = THREE.SRGBColorSpace;
+  basementConcrete.wrapS = THREE.RepeatWrapping;
+  basementConcrete.wrapT = THREE.RepeatWrapping;
+  basementConcrete.repeat.set(4, 4);
+  basementConcrete.anisotropy = maxAnisotropy;
+
   return {
     soilCutaway,
     grassTop,
@@ -196,5 +278,8 @@ export function createCampusTextures(maxAnisotropy: number): CampusTextureSet {
     facadeWood,
     waterBump,
     shadowDisc,
+    woodFloor,
+    slateFloor,
+    basementConcrete,
   };
 }

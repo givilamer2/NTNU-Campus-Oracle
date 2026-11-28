@@ -28,7 +28,7 @@ export const CAMPUS_ROADS: RoadPolyline[] = [
       { x: -79, z: 12 },
       { x: -77, z: 48 },
       { x: -74, z: 76 },
-      { x: -66, z: 92 },
+      { x: -67.5, z: 81.2 },
     ],
   },
   // Front-right coastal access road from roundabout to east side
@@ -36,7 +36,7 @@ export const CAMPUS_ROADS: RoadPolyline[] = [
     id: 'south_east_road',
     width: 10.5,
     points: [
-      { x: -50, z: 96 },
+      { x: -48.9, z: 96.0 },
       { x: -12, z: 102 },
       { x: 34, z: 104 },
       { x: 78, z: 96 },
@@ -51,7 +51,7 @@ export const CAMPUS_ROADS: RoadPolyline[] = [
     id: 'campus_boulevard',
     width: 9.2,
     points: [
-      { x: -52, z: 92 },
+      { x: -49.5, z: 91.7 },
       { x: -12, z: 88 },
       { x: -4, z: 58 },
       { x: -1, z: 24 },
@@ -123,41 +123,44 @@ export const BUS_ROUTE_POINTS: { x: number; z: number; stopId?: string }[] = [
 
 export const BUS_LANE_POINTS = computeRightHandLanePoints(BUS_ROUTE_POINTS, 2.0, true);
 
-// Secondary car loop using front-right road + roundabout (right-hand lanes keep opposing traffic separated!)
+// Secondary car loop using front-right road + counter-clockwise roundabout arc (clean lane separation, zero hairpins!)
 export const CAR_EAST_LOOP_POINTS: { x: number; z: number }[] = [
-  { x: -50, z: 96 },
-  { x: -12, z: 102 },
-  { x: 38, z: 104 },
-  { x: 82, z: 94 },
-  { x: 106, z: 58 },
-  { x: 117, z: 8 },
-  { x: 120, z: -56 },
-  { x: 118, z: -96 },
-  { x: 108, z: -54 },
-  { x: 98, z: 22 },
-  { x: 76, z: 84 },
-  { x: 26, z: 98 },
-  { x: -24, z: 96 },
-  { x: -58, z: 92 },
+  { x: -48, z: 99 },
+  { x: -12, z: 104 },
+  { x: 36, z: 106 },
+  { x: 79, z: 97 },
+  { x: 104, z: 68 },
+  { x: 117, z: 22 },
+  { x: 122, z: -48 },
+  { x: 122, z: -102 },
+  { x: 117, z: -105 },
+  { x: 117, z: -48 },
+  { x: 112, z: 20 },
+  { x: 99, z: 65 },
+  { x: 75, z: 92 },
+  { x: 34, z: 99 },
+  { x: -12, z: 97 },
+  { x: -49, z: 91 },
+  { x: -64, z: 86 },
+  { x: -74, z: 96 },
+  { x: -64, z: 106 },
 ];
 
-export const CAR_EAST_LANE_POINTS = computeRightHandLanePoints(CAR_EAST_LOOP_POINTS, 2.1, true);
+export const CAR_EAST_LANE_POINTS = CAR_EAST_LOOP_POINTS;
 
-// Arrival car drop-off path from Borgundvegen -> Ankeret Plaza drop-off (index 5) -> departs north
+// Fetching car drop-off path from the Cabin in the Woods clearing -> Ankeret Plaza drop-off (index 5) -> departs south-west
 export const ARRIVAL_DROP_OFF_ROUTE: { x: number; z: number }[] = computeRightHandLanePoints(
   [
-    { x: -105, z: -76 },
-    { x: -88, z: -26 },
-    { x: -80, z: 18 },
-    { x: -75, z: 66 },
-    { x: -52, z: 91 },
-    { x: -12, z: 88 },
-    { x: -3, z: 52 },
-    { x: 0, z: 32 }, // Drop-off stop outside Ankeret
-    { x: 4, z: -12 },
-    { x: 11, z: -84 },
-    { x: -18, z: -112 },
-    { x: -96, z: -104 },
+    { x: 18, z: -107 }, // 0: Cabin in the Woods clearing pickup
+    { x: 10, z: -108 }, // 1: Woods trail onto north connector
+    { x: 11, z: -84 },  // 2: Larsgårdsvegen North
+    { x: 10, z: -48 },  // 3: Lanternen West
+    { x: 4, z: -12 },   // 4: Central Boulevard Mid
+    { x: 0, z: 32 },    // 5: Drop-off stop outside Ankeret Plaza
+    { x: -3, z: 52 },   // 6: Departure south
+    { x: -12, z: 88 },  // 7: Approach roundabout
+    { x: -52, z: 91 },  // 8: Exits west
+    { x: -75, z: 66 },  // 9: Coastal highway exit
   ],
   2.0,
   false,
@@ -209,26 +212,30 @@ export interface NavNode {
 export const CAMPUS_NAV_NODES: NavNode[] = [
   { x: -88, z: 22, neighbors: [1, 2] }, // 0: Fjord Pier
   { x: -70, z: 16, neighbors: [0, 2, 3, 5] }, // 1: Stop Fjord
-  { x: -64, z: 44, neighbors: [0, 1, 3, 4] }, // 2: Fogde West Path
-  { x: -34, z: 32, neighbors: [1, 2, 4, 6, 7] }, // 3: NMK South Plaza East
+  { x: -64, z: 44, neighbors: [0, 1, 3, 4, 9] }, // 2: Fogde West Path
+  { x: -34, z: 32, neighbors: [1, 2, 4, 6, 7, 23] }, // 3: NMK South Plaza East
   { x: -30, z: 65, neighbors: [2, 3, 8, 9] }, // 4: Fogdegården Lawn
-  { x: -64, z: -22, neighbors: [1, 6, 17] }, // 5: NMK South Apron West
-  { x: -4, z: -20, neighbors: [3, 5, 10, 11, 18] }, // 6: Central Boulevard Mid-North
+  { x: -64, z: -22, neighbors: [1, 6, 17, 23] }, // 5: NMK South Apron West
+  { x: -4, z: -20, neighbors: [3, 5, 10, 11, 18, 23, 24] }, // 6: Central Boulevard Mid-North
   { x: -2, z: 36, neighbors: [3, 8, 12] }, // 7: Stop Ankeret East Side
   { x: -10, z: 64, neighbors: [4, 7, 9, 13] }, // 8: Fogde East Gate
-  { x: -46, z: 86, neighbors: [4, 8] }, // 9: Near Roundabout
-  { x: 18, z: -20, neighbors: [6, 11, 14] }, // 10: Ankeret North Walkway
-  { x: 16, z: -48, neighbors: [6, 10, 19, 20] }, // 11: Lanternen West Walk
+  { x: -46, z: 86, neighbors: [2, 4, 8] }, // 9: Near Roundabout
+  { x: 18, z: -20, neighbors: [6, 11, 14, 25] }, // 10: Ankeret North Walkway
+  { x: 16, z: -48, neighbors: [6, 10, 19, 20, 24] }, // 11: Lanternen West Walk
   { x: 24, z: 42, neighbors: [7, 13, 14] }, // 12: Ankeret South Plaza
   { x: 28, z: 66, neighbors: [8, 12, 15] }, // 13: South Parking / Wedge West
-  { x: 64, z: 26, neighbors: [10, 12, 15, 16] }, // 14: Ankeret East Passage
+  { x: 64, z: 26, neighbors: [10, 12, 15, 16, 25] }, // 14: Ankeret East Passage
   { x: 78, z: 54, neighbors: [13, 14, 16] }, // 15: South Wedge East
-  { x: 84, z: -14, neighbors: [14, 15, 21] }, // 16: East Lawn
+  { x: 84, z: -14, neighbors: [14, 15, 21, 25] }, // 16: East Lawn
   { x: -72, z: -102, neighbors: [5, 18] }, // 17: NMK North-West
-  { x: -18, z: -102, neighbors: [6, 17, 19] }, // 18: Stop NMK North
-  { x: 14, z: -88, neighbors: [11, 18, 20] }, // 19: North Ridge Trail
+  { x: -18, z: -102, neighbors: [6, 17, 19, 22] }, // 18: Stop NMK North
+  { x: 14, z: -88, neighbors: [11, 18, 20, 22] }, // 19: North Ridge Trail
   { x: 68, z: -84, neighbors: [11, 19, 21] }, // 20: Terraced Amphitheater
-  { x: 84, z: -50, neighbors: [16, 20] }, // 21: East Parking Walk
+  { x: 84, z: -50, neighbors: [16, 20, 25] }, // 21: East Parking Walk
+  { x: 18, z: -107, neighbors: [18, 19] }, // 22: Woods Setup Cabin Clearing
+  { x: -34, z: -20, neighbors: [3, 5, 6, 24] }, // 23: NMK South Courtyard
+  { x: -14, z: -48, neighbors: [6, 11, 23] }, // 24: NMK Mid East Plaza
+  { x: 52, z: -18, neighbors: [10, 14, 16, 21] }, // 25: Lab Hall South Walk
 ];
 
 export function segmentIntersectsAnyBuilding(
@@ -238,22 +245,25 @@ export function segmentIntersectsAnyBuilding(
   bz: number,
   hitboxes: EntityHitbox[],
 ): boolean {
-  const samples = 6;
+  const segLen = Math.hypot(bx - ax, bz - az);
+  const samples = Math.max(8, Math.ceil(segLen / 3.2));
   for (let s = 1; s < samples; s++) {
     const t = s / samples;
     const px = ax + (bx - ax) * t;
     const pz = az + (bz - az) * t;
+    // Never route straight across the fjord shoreline bay
+    if (px < -93.5 && pz > -22 && pz < 74) return true;
     for (let i = 0; i < hitboxes.length; i++) {
       const hb = hitboxes[i];
       if (!hb.solidForWalkers) continue;
-      if (hb.kind !== 'building' && hb.kind !== 'house') continue;
+      if (hb.kind !== 'building' && hb.kind !== 'house' && hb.kind !== 'boathouse') continue;
       const cos = Math.cos(-hb.angle);
       const sin = Math.sin(-hb.angle);
       const dx = px - hb.x;
       const dz = pz - hb.z;
       const lx = dx * cos - dz * sin;
       const lz = dx * sin + dz * cos;
-      if (Math.abs(lx) < hb.halfW + 0.8 && Math.abs(lz) < hb.halfD + 0.8) {
+      if (Math.abs(lx) < hb.halfW + 0.9 && Math.abs(lz) < hb.halfD + 0.9) {
         return true;
       }
     }
@@ -269,33 +279,51 @@ export function findCampusPath(
   hitboxes: EntityHitbox[],
 ): { x: number; z: number }[] {
   const distDirect = Math.hypot(tx - sx, tz - sz);
-  if (distDirect < 12 && !segmentIntersectsAnyBuilding(sx, sz, tx, tz, hitboxes)) {
+  if (distDirect < 24 && !segmentIntersectsAnyBuilding(sx, sz, tx, tz, hitboxes)) {
     return [{ x: tx, z: tz }];
   }
 
   let startNode = 0;
   let endNode = 0;
-  let bestStart = Infinity;
-  let bestEnd = Infinity;
+  let bestStartClear = Infinity;
+  let bestEndClear = Infinity;
+  let bestStartAny = Infinity;
+  let bestEndAny = Infinity;
+  let fallbackStart = 0;
+  let fallbackEnd = 0;
+
   for (let i = 0; i < CAMPUS_NAV_NODES.length; i++) {
     const n = CAMPUS_NAV_NODES[i];
     const ds = (n.x - sx) * (n.x - sx) + (n.z - sz) * (n.z - sz);
     const de = (n.x - tx) * (n.x - tx) + (n.z - tz) * (n.z - tz);
-    if (ds < bestStart) {
-      bestStart = ds;
+    if (ds < bestStartAny) {
+      bestStartAny = ds;
+      fallbackStart = i;
+    }
+    if (de < bestEndAny) {
+      bestEndAny = de;
+      fallbackEnd = i;
+    }
+    if (ds < bestStartClear && !segmentIntersectsAnyBuilding(sx, sz, n.x, n.z, hitboxes)) {
+      bestStartClear = ds;
       startNode = i;
     }
-    if (de < bestEnd) {
-      bestEnd = de;
+    if (de < bestEndClear && !segmentIntersectsAnyBuilding(n.x, n.z, tx, tz, hitboxes)) {
+      bestEndClear = de;
       endNode = i;
     }
   }
+  if (!Number.isFinite(bestStartClear)) startNode = fallbackStart;
+  if (!Number.isFinite(bestEndClear)) endNode = fallbackEnd;
 
   if (startNode === endNode) {
+    if (!segmentIntersectsAnyBuilding(sx, sz, tx, tz, hitboxes)) {
+      return [{ x: tx, z: tz }];
+    }
     return [{ x: CAMPUS_NAV_NODES[startNode].x, z: CAMPUS_NAV_NODES[startNode].z }, { x: tx, z: tz }];
   }
 
-  // Lightweight Dijkstra across 22 nodes
+  // Lightweight Dijkstra across walkway nodes
   const dist = new Array(CAMPUS_NAV_NODES.length).fill(Infinity);
   const prev = new Array(CAMPUS_NAV_NODES.length).fill(-1);
   const visited = new Array(CAMPUS_NAV_NODES.length).fill(false);
@@ -332,6 +360,14 @@ export function findCampusPath(
     curr = prev[curr];
   }
   waypoints.push({ x: tx, z: tz });
+
+  // String-pull initial node if next waypoint or target is already unobstructed from start
+  if (
+    waypoints.length >= 2 &&
+    !segmentIntersectsAnyBuilding(sx, sz, waypoints[1].x, waypoints[1].z, hitboxes)
+  ) {
+    waypoints.shift();
+  }
   return waypoints;
 }
 
@@ -478,16 +514,20 @@ function buildCampusTrees(): TreeSpec[] {
   // Dense back forest ridge (z in [-126, -96], x in [-118, +115])
   for (let gx = -114; gx <= 112; gx += 7.5) {
     for (let gz = -124; gz <= -98; gz += 7.2) {
-      // Leave sunlit gravel walking trail clear around x in [12..24]
-      if (Math.abs(gx - 18) < 5.5) continue;
+      // Leave sunlit gravel walking trail & Cabin in the Woods clearing open around (20, -116)
+      if (Math.abs(gx - 18) < 6.5) continue;
+      if (Math.hypot(gx - 20, gz - -116) < 9.5) continue;
       // Leave terrace opening clear on upper-right
       if (gx > 46 && gz > -110) continue;
       const jx = ((idx * 37) % 10) * 0.35 - 1.7;
       const jz = ((idx * 53) % 10) * 0.35 - 1.7;
+      const tx = gx + jx;
+      const tz = gz + jz;
+      if (Math.hypot(tx - 20, tz - -116) < 8.5) continue;
       trees.push({
         id: `tree_ridge_${idx++}`,
-        x: gx + jx,
-        z: gz + jz,
+        x: tx,
+        z: tz,
         scale: 0.85 + ((idx * 17) % 10) * 0.06,
         tint: idx % 4 === 0 ? '#2f5d32' : idx % 3 === 0 ? '#4c803b' : '#3d6f36',
         isPine: idx % 3 === 0,
@@ -796,6 +836,26 @@ export function buildCampusHitboxes(): EntityHitbox[] {
       interactionSpotX: -25.4,
       interactionSpotZ: 82.6,
       entrances: [{ x: -25.3, z: 80.8, angle: -0.08, label: 'Østhuset Front Door' }],
+    },
+    {
+      id: 'bldg_setup_cabin',
+      kind: 'house',
+      shape: 'obb',
+      x: 20,
+      z: -116,
+      halfW: 5.5,
+      halfD: 4.5,
+      angle: 0,
+      radius: 7.2,
+      height: 6.8,
+      solidForWalkers: true,
+      label: 'Forest Setup Cabin',
+      labelNo: 'Skogshytta · Start',
+      description: 'Cozy timber cabin in the woods north of campus. Look in the Mirror and write in the Diary to light up the green door & summon your campus ride!',
+      interactable: true,
+      interactionSpotX: 20,
+      interactionSpotZ: -109.8,
+      entrances: [{ x: 20, z: -111.5, angle: 0, label: 'Cabin Front Door' }],
     },
 
     // --- FJORD BOATHOUSES (NAUSTENE) & SAILBOATS ---
@@ -1149,6 +1209,25 @@ export function buildCampusHitboxes(): EntityHitbox[] {
       interactable: true,
       interactionSpotX: 72,
       interactionSpotZ: -90,
+    },
+    {
+      id: 'creator_dumpling',
+      kind: 'creator_dumpling',
+      shape: 'circle',
+      x: 68,
+      z: -82,
+      halfW: 1.2,
+      halfD: 1.2,
+      angle: 0,
+      radius: 1.35,
+      height: 2.2,
+      solidForWalkers: true,
+      label: 'Mystic Golden Dumpling',
+      labelNo: 'Magisk Gylden Dumpling',
+      description: 'An ancient glowing Ålesund dumpling perched atop the Green Amphitheater overlook. Eat it to unlock God Mode (Fly, Build-in-Hand & Leave Mortal Body)!',
+      interactable: true,
+      interactionSpotX: 68,
+      interactionSpotZ: -79.4,
     },
     {
       id: 'roundabout_island',
