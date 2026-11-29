@@ -3909,23 +3909,30 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         }
       }
 
-      // Switch mobile touch gestures cleanly: Creator (1-finger Pan, 2-finger Pinch) vs Play (1-finger Orbit, 2-finger Pinch)
-      if (inPlayMode && !wasPlayMode && localPlayer) {
-        wasPlayMode = true;
+      // Mobile touch gestures: Creator (1-finger Pan, 2-finger Pinch) vs Play (1-finger Orbit, 2-finger Pinch).
+      // Applied every frame rather than only on the mode transition: the transition is skipped when the
+      // local player is not yet in the roster, which left Play Mode with ONE: PAN while enablePan was
+      // false — making one-finger camera control do nothing at all.
+      if (inPlayMode) {
         controls.enablePan = false;
-        controls.touches = {
-          ONE: THREE.TOUCH.ROTATE,
-          TWO: THREE.TOUCH.DOLLY_PAN,
-        };
-        prevPlayFollowTarget = null;
-      } else if (!inPlayMode && wasPlayMode) {
-        wasPlayMode = false;
-        prevPlayFollowTarget = null;
+        if (controls.touches.ONE !== THREE.TOUCH.ROTATE) {
+          controls.touches = {
+            ONE: THREE.TOUCH.ROTATE,
+            TWO: THREE.TOUCH.DOLLY_PAN,
+          };
+        }
+      } else {
         controls.enablePan = true;
-        controls.touches = {
-          ONE: THREE.TOUCH.PAN,
-          TWO: THREE.TOUCH.DOLLY_PAN,
-        };
+        if (controls.touches.ONE !== THREE.TOUCH.PAN) {
+          controls.touches = {
+            ONE: THREE.TOUCH.PAN,
+            TWO: THREE.TOUCH.DOLLY_PAN,
+          };
+        }
+      }
+      if (inPlayMode !== wasPlayMode) {
+        wasPlayMode = inPlayMode;
+        prevPlayFollowTarget = null;
       }
 
       // Camera Choreography: Title flyover, Non-Janky YXZ 1st-Person POV, Play Mode Follow, OR Creator Follow

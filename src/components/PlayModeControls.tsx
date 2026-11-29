@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Feather,
@@ -57,6 +57,8 @@ export const PlayModeControls: React.FC<PlayModeControlsProps> = ({
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const padRef = useRef<HTMLDivElement | null>(null);
   const activePointerRef = useRef<number | null>(null);
+  const onJoystickMoveRef = useRef(onJoystickMove);
+  onJoystickMoveRef.current = onJoystickMove;
 
   const updateStickFromPointer = (clientX: number, clientY: number) => {
     const pad = padRef.current;
@@ -76,14 +78,47 @@ export const PlayModeControls: React.FC<PlayModeControlsProps> = ({
     setKnobOffset({ x: clampedX, y: clampedY });
     const normX = Math.max(-1, Math.min(1, clampedX / maxR));
     const normZ = Math.max(-1, Math.min(1, -clampedY / maxR));
-    onJoystickMove(normX, normZ);
+    onJoystickMoveRef.current(normX, normZ);
   };
 
-  const resetStick = () => {
+  const resetStick = useCallback(() => {
     activePointerRef.current = null;
     setKnobOffset({ x: 0, y: 0 });
-    onJoystickMove(0, 0);
-  };
+    onJoystickMoveRef.current(0, 0);
+  }, []);
+
+  // A modal opening (character setup, wardrobe, friends, admin) unmounts or covers the pad
+  // mid-drag. Without this the last non-zero vector stays latched in App state and the
+  // avatar keeps walking in that direction after the modal closes.
+  useEffect(() => {
+    if (modalBlocking) resetStick();
+  }, [modalBlocking, resetStick]);
+
+  // Safety net: if the pointer is released outside the pad (or the browser cancels the
+  // gesture) the pad never sees pointerup, so listen globally while a drag is active.
+  // Only the pointer that owns the stick may end it, so lifting a second finger that is
+  // orbiting the camera does not cancel movement.
+  useEffect(() => {
+    const endDrag = (e: PointerEvent) => {
+      if (activePointerRef.current !== null && e.pointerId === activePointerRef.current) {
+        resetStick();
+      }
+    };
+    const endAll = () => {
+      if (activePointerRef.current !== null) resetStick();
+    };
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    window.addEventListener('blur', endAll);
+    return () => {
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+      window.removeEventListener('blur', endAll);
+    };
+  }, [resetStick]);
+
+  // Never leave a stale vector behind when the pad itself unmounts.
+  useEffect(() => resetStick, [resetStick]);
 
   const heldBuildItem = player.heldBuildItem || null;
 
