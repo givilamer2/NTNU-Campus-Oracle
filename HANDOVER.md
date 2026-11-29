@@ -12,12 +12,26 @@
 ## Repository state
 
 - Repository: `givilamer2/NTNU-Campus`; active branch: `deploy`. `main` has not been changed.
-- Latest pushed commit: `dd94441` (`Fail deployment early when credentials are missing`).
-- Prior relevant commits: `caca938` sets Terraform to 2 OCPUs / 12 GB; `7a386c5` contains earlier deployment workflow fixes/preflight.
-- Worktree was clean after pushing `dd94441`.
-- Push-triggered runs conclude `action_required` with no jobs, but manual dispatch works. Runs `46213535954` and `46214587449` passed checks and prerequisite validation and published ARM64 app images. Terraform initialized, but apply failed before provisioning because OCI reported `did not find a proper configuration for private key`. No VM has been provisioned. The current workflow hardcodes the user's requested `ntnucampus` domain label and validates the OCI key as RSA PEM without printing it.
-- User requested the DuckDNS label `ntnucampus`; the resulting HTTPS URL is `https://ntnucampus.duckdns.org`.
+- **The game is live at `https://ntnucampus.duckdns.org`** (HTTP 200, valid TLS, `/api/health` returns `{"ok":true}`).
+- Latest pushed commit: `66159df` (`Apply the VM firewall rule from the deploy step only`).
+- The VM **is provisioned** at `158.101.204.31` (OCI A1, 2 OCPU / 12 GB, eu-amsterdam-1). Terraform state lives in the `ntnu-campus-tfstate` bucket.
+- Push-triggered runs still conclude `action_required` with no jobs; **use `gh workflow run deploy.yml --ref deploy`**.
+- Run `46280162763` deployed successfully end-to-end (image `ghcr.io/givilamer2/ntnu-campus:66159df…`).
 - `main` must remain untouched. Commit and push coherent work to `deploy` when continuing, unless the user asks otherwise.
+
+## Resolved blocker: public HTTPS was unreachable
+
+Oracle's Ubuntu image ships an iptables `INPUT` chain that accepts only port 22 and then
+`REJECT`s everything else. The OCI security list already allowed 80/443, so the cloud side
+was fine — the VM itself was dropping the traffic, which made every public health check time
+out. The deploy step now enforces an idempotent
+`iptables -I INPUT 1 -p tcp -m multiport --dports 80,443 -j ACCEPT` on every run and persists
+it with `netfilter-persistent`.
+
+Do **not** put this in `cloud-init.yaml.tftpl`: changing `user_data` forces instance
+replacement, and `lifecycle.prevent_destroy` correctly blocks that (this failed run
+`46279389798`). The deploy step covers both the existing VM and any future one.
+
 
 ## Implemented so far
 
@@ -45,12 +59,14 @@ This is a foundation, not a deployed or fully integrated migration:
 
 ## Suggested next-session sequence
 
-1. Use workflow dispatch (not push-triggered runs, which currently conclude `action_required`). The current key-format check passes, but the prior OpenSSL normalization wrote a status string instead of the key; corrected normalization must be validated on the next run. The DuckDNS token has passed validation.
-2. The first successful provisioning run may stop at SSH host-key verification. Verify the observed fingerprint through a trusted channel, save it as `SSH_HOST_KEY_FINGERPRINT` in GitHub Actions secrets, then dispatch again. Never auto-trust a `ssh-keyscan` result or ask the user to paste a key into chat.
+1. Deployment is working. To ship a change: commit to `deploy`, push, then
+   `gh workflow run deploy.yml --ref deploy`. Push-triggered runs still conclude
+   `action_required`, so always dispatch manually.
 2. Review and test `infra/nakama/runtime.ts` against the pinned/current Nakama runtime APIs. Fix functional issues before connecting the browser.
 3. Build local Compose for Nakama + PostgreSQL with health checks, private DB credentials, a persistent PostgreSQL volume, and the compiled runtime module. Pin image versions and verify ARM64 images.
 4. Design and implement a browser Nakama client/auth adapter plus the realtime match protocol. Keep Firebase untouched while running the new stack in local/dev mode; avoid a rushed all-at-once auth/data cutover.
 5. Migrate one feature slice at a time (identity/profile, movement, then persistence/social/admin). Add explicit authorization and validation server-side; never trust client-supplied owner IDs/admin flags.
-6. Extend Terraform/cloud-init and deployment scripts for a durable OCI data volume, backup/restore, Docker Compose lifecycle, secrets, firewall ports, TLS/WebSocket routing, and health/rollback. Ensure app/runtime deploys cannot destroy PostgreSQL data.
+6. Extend Terraform/cloud-init and deployment scripts for a durable OCI data volume, backup/restore, Docker Compose lifecycle, secrets, and health/rollback. Ensure app/runtime deploys cannot destroy PostgreSQL data. Remember that editing `user_data` forces instance replacement and is blocked by `prevent_destroy`.
 7. Update `DEPLOYMENT.md`, validate Terraform/workflow and ARM64 images, and run integration/load tests. Treat 250+ as a measured acceptance target, not a guarantee.
-8. Once GitHub Actions is unblocked and required provider credentials are configured securely, deploy the current Firebase-backed browser game at `https://ntnucampus.duckdns.org`. Keep Firebase intact; Nakama remains development-only until its client integration, persistence, and backup plan are complete.
+8. `GEMINI_API_KEY` is currently empty on the VM (`gemmaConfigured:false` in `/api/health`), so Gemma NPC dialogue is disabled in production. Set the `GEMINI_API_KEY` Actions secret to enable it.
+
