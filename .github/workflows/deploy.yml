@@ -48,8 +48,14 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Install Nakama runtime dependencies
+        run: bun install --cwd infra/nakama --frozen-lockfile
+
       - name: Type-check
         run: bun run lint
+
+      - name: Test Nakama runtime
+        run: bun run --cwd infra/nakama test
 
       - name: Verify production build
         run: bun run build
