@@ -784,7 +784,7 @@ function CampusSimulatorApp() {
 
   const handleSendCreatorChat = useCallback(
     (msg: string, audioDataUrl?: string | null, audioDurationMs?: number) => {
-      void sendCreatorChat(msg, audioDataUrl, audioDurationMs);
+      void sendCreatorChat(msg, audioDataUrl ?? "");
       handleHudTick();
     },
     [handleHudTick, sendCreatorChat],
@@ -966,7 +966,7 @@ function CampusSimulatorApp() {
   const nearestInteractable =
     playModeActive && localPlayer ? findNearestPlayerInteractable(sim, localPlayer) : null;
 
-  const myUid = fbStatus.user && !fbStatus.user.isAnonymous ? fbStatus.user.uid : null;
+  const myUid = fbStatus.user ? fbStatus.user.uid : null;
   const pendingIncomingCount = fbStatus.friendships.filter(
     (f) => f.status === 'pending' && f.requesterUid !== myUid,
   ).length;
@@ -988,7 +988,7 @@ function CampusSimulatorApp() {
   const handleChangeTimeScale = useCallback(
     (nextScale: number) => {
       setTimeScale(nextScale);
-      void broadcastWorldSnapshot(true, nextScale);
+      void broadcastWorldSnapshot(true);
     },
     [broadcastWorldSnapshot],
   );
@@ -1233,7 +1233,7 @@ function CampusSimulatorApp() {
             onToggleZen={() => setZenMode((z) => !z)}
             isAdmin={fbStatus.isAdmin}
             userDisplayName={
-              fbStatus.user && !fbStatus.user.isAnonymous
+              fbStatus.user
                 ? fbStatus.user.displayName || fbStatus.user.email || 'Account'
                 : null
             }
@@ -1382,7 +1382,7 @@ function CampusSimulatorApp() {
                   playModeActive={playModeActive}
                   localPlayerId={localPlayerId}
                   myUid={myUid}
-                  isAnonymousUser={Boolean(!fbStatus.user || fbStatus.user.isAnonymous)}
+                  isAnonymousUser={!fbStatus.user}
                   friendships={fbStatus.friendships}
                   peekBuildingId={peekBuildingId}
                   peekFloor={peekFloor}
@@ -1401,7 +1401,7 @@ function CampusSimulatorApp() {
                   onSayHiToNpc={handleSayHiToNpc}
                   onSendFriendRequest={async (target) => {
                     if (!localPlayer) return false;
-                    const ok = await sendFriendRequest(target, localPlayer);
+                    const ok = await sendFriendRequest({ uid: target.ownerUid, name: target.name }, localPlayer);
                     if (ok) showFeedback(`Friend request sent to ${target.name}!`);
                     return ok;
                   }}
@@ -1428,12 +1428,12 @@ function CampusSimulatorApp() {
                     });
                   }}
                   onAdminKickPlayer={(pid) => {
-                    void adminKickPlayer(pid).then((ok) => {
+                    void adminKickPlayer(pid, "Removed by admin").then((ok) => {
                       if (ok) showFeedback('Kicked player out of Play Mode.');
                     });
                   }}
                   onAdminBanAccount={(uid, email) => {
-                    void adminBanAccount(uid, email).then((ok) => {
+                    void adminBanAccount(uid, "Banned by admin").then((ok) => {
                       if (ok) showFeedback(`Banned account ${uid}.`);
                     });
                   }}
@@ -1451,10 +1451,10 @@ function CampusSimulatorApp() {
                 onClose={() => setStoriesOpen(false)}
                 stories={combinedStories}
                 notes={fbStatus.notes}
-                isSignedIn={Boolean(fbStatus.user && !fbStatus.user.isAnonymous)}
+                isSignedIn={Boolean(fbStatus.user)}
                 onSignIn={() => setAuthModalOpen(true)}
                 onJumpToLocation={handleJumpToLocation}
-                onPostNote={postLandmarkNote}
+                onPostNote={(landmark, message) => postLandmarkNote({ noteId: `note_${Date.now()}`, authorUid: fbStatus.user?.uid ?? "guest", authorName: localPlayer?.name ?? "Guest", targetLandmark: landmark, message, createdAtLabel: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) })}
                 themeTokens={themeTokens}
               />
             </>
@@ -1465,7 +1465,7 @@ function CampusSimulatorApp() {
             mode={setupModalMode}
             initialProfile={setupModalMode !== 'create' ? localPlayer : null}
             userDisplayName={
-              fbStatus.user && !fbStatus.user.isAnonymous
+              fbStatus.user
                 ? fbStatus.user.displayName || fbStatus.user.email || null
                 : null
             }
@@ -1490,8 +1490,8 @@ function CampusSimulatorApp() {
             onClose={() => setAdminPanelOpen(false)}
             onMovePlayer={adminMovePlayer}
             onDeletePlayer={adminDeletePlayer}
-            onKickPlayer={adminKickPlayer}
-            onBanAccount={adminBanAccount}
+            onKickPlayer={(playerId, reason) => adminKickPlayer(playerId, reason ?? "Removed by admin")}
+            onBanAccount={(uid, _email, reason) => adminBanAccount(uid, reason ?? "Banned by admin")}
             onUnbanAccount={adminUnbanAccount}
             onSetRole={adminSetRole}
             onPurgeStalePlayers={adminPurgeStalePlayers}
@@ -1552,7 +1552,7 @@ function CampusSimulatorApp() {
                 inbox={fbStatus.inbox}
                 themeTokens={themeTokens}
                 onSignInGoogle={() => setAuthModalOpen(true)}
-                onAddFriend={(target) => sendFriendRequest(target, localPlayer)}
+                onAddFriend={(target) => sendFriendRequest({ uid: target.ownerUid, name: target.name }, localPlayer)}
                 onRespondFriend={respondFriendRequest}
                 onRemoveFriend={removeFriend}
                 onSendInboxMessage={(recipientUid, msg) =>

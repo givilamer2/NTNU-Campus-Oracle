@@ -1,10 +1,16 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
+import { CampusDatabase } from './server/db.ts';
+import { AuthService } from './server/auth.ts';
+import { registerApi } from './server/api.ts';
+import { ChangeFeed } from './server/realtime.ts';
+import { readGoogleConfig, registerGoogleOAuth } from './server/google-oauth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -166,6 +172,30 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '64kb' }));
 
+  // Local backend: SQLite storage, our own auth, and a realtime change feed.
+  // This replaces Firebase entirely; nothing here talks to Google except the
+  // optional OAuth handler below.
+  const dataDir = process.env.DATA_DIR?.trim() || path.join(process.cwd(), 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const database = new CampusDatabase(path.join(dataDir, 'campus.sqlite'));
+  const adminEmails = (process.env.ADMIN_EMAILS || 'givilamer2@gmail.com')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  const authService = new AuthService(database, adminEmails);
+  const changeFeed = new ChangeFeed();
+
+  registerApi(app, database, authService, changeFeed);
+
+  const googleConfig = readGoogleConfig();
+  if (googleConfig) {
+    registerGoogleOAuth(app, authService, googleConfig);
+  } else {
+    app.get('/api/auth/providers', (_req, res) => {
+      res.json({ password: true, google: false });
+    });
+  }
+
   const livePlayers = new Map<string, LivePlayerPacket>();
   const socketToPlayer = new Map<WebSocket, string>();
   const playerToSocket = new Map<string, WebSocket>();
@@ -174,10 +204,12 @@ async function startServer() {
     res.json({
       ok: true,
       transport: 'websocket',
+      backend: 'local',
       livePlayers: livePlayers.size,
       gemmaConfigured: Boolean(resolveGemmaApiKey()),
       gemmaModels: ALLOWED_GEMMA_MODELS,
       defaultGemmaModel: 'gemma-4-26b-a4b-it',
+      googleSignIn: Boolean(googleConfig),
     });
   });
 
@@ -287,6 +319,9 @@ async function startServer() {
     path: '/ws',
     maxPayload: 16 * 1024,
   });
+
+  // Document change notifications for the browser (replaces Firestore onSnapshot).
+  changeFeed.attach(wss);
 
   const broadcast = (payload: unknown, exclude?: WebSocket) => {
     const raw = JSON.stringify(payload);

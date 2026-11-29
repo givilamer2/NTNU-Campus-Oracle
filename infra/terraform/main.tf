@@ -145,6 +145,29 @@ resource "oci_core_instance" "campus" {
   }
 }
 
+# Persistent block volume for the SQLite database.
+#
+# The database must outlive the instance and every redeploy. Keeping it on a
+# separate volume means a new image, a container restart, or even instance
+# replacement cannot destroy player accounts or world data.
+resource "oci_core_volume" "data" {
+  compartment_id      = local.compartment_id
+  availability_domain = data.oci_identity_availability_domains.available.availability_domains[0].name
+  display_name        = "ntnu-campus-data"
+  size_in_gbs         = 50
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "oci_core_volume_attachment" "data" {
+  attachment_type = "paravirtualized"
+  instance_id     = oci_core_instance.campus.id
+  volume_id       = oci_core_volume.data.id
+  device          = "/dev/oracleoci/oraclevdb"
+}
+
 output "public_ip" {
   description = "Public IPv4 address used by the GitHub Actions deployment job."
   value       = oci_core_instance.campus.public_ip

@@ -11,3 +11,6 @@ coverage/
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+
+data/
+

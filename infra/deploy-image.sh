@@ -8,6 +8,34 @@ if [[ ! "$image" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+:[a-f0-9]{40}$ ]]; then
   exit 1
 fi
 
+# ---------------------------------------------------------------- data volume
+# The SQLite database lives on a dedicated block volume so it survives every
+# redeploy. Format only when the device has no filesystem yet, so an existing
+# database is never wiped.
+DATA_MOUNT=/var/lib/ntnu-campus
+DATA_DEVICE=/dev/oracleoci/oraclevdb
+
+sudo -n mkdir -p "$DATA_MOUNT"
+
+if [ -b "$DATA_DEVICE" ]; then
+  if ! sudo -n blkid "$DATA_DEVICE" >/dev/null 2>&1; then
+    echo "Formatting new data volume $DATA_DEVICE"
+    sudo -n mkfs.ext4 -F "$DATA_DEVICE"
+  fi
+  if ! mountpoint -q "$DATA_MOUNT"; then
+    sudo -n mount "$DATA_DEVICE" "$DATA_MOUNT"
+  fi
+  # Persist the mount so a reboot reattaches the same database.
+  if ! grep -q "$DATA_DEVICE" /etc/fstab; then
+    echo "$DATA_DEVICE $DATA_MOUNT ext4 defaults,nofail 0 2" | sudo -n tee -a /etc/fstab >/dev/null
+  fi
+else
+  echo "No data volume attached; falling back to $DATA_MOUNT on the boot disk." >&2
+fi
+
+sudo -n mkdir -p "$DATA_MOUNT/db"
+sudo -n chown -R 1000:1000 "$DATA_MOUNT/db"
+
 previous_image="$(docker inspect --format '{{.Config.Image}}' ntnu-campus 2>/dev/null || true)"
 image_repository="${image%:*}"
 
@@ -20,6 +48,8 @@ run_image() {
     --restart unless-stopped \
     --publish 127.0.0.1:3000:3000 \
     --env-file /etc/ntnu-campus.env \
+    --env DATA_DIR=/data \
+    --volume "$DATA_MOUNT/db:/data" \
     "$1"
 }
 

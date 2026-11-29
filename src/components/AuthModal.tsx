@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { LocalUser } from '../services/localBackend';
 import {
   CheckCircle2,
   KeyRound,
@@ -17,7 +17,7 @@ type AuthTab = 'signin' | 'signup' | 'reset';
 
 interface AuthModalProps {
   open: boolean;
-  user: User | null;
+  user: LocalUser | null;
   isAdmin: boolean;
   themeTokens: CampusThemeTokens;
   onClose: () => void;
@@ -69,7 +69,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   if (!open) return null;
 
-  const isSignedAccount = Boolean(user && !user.isAnonymous);
+  const isSignedAccount = Boolean(user && Boolean(user));
   const isUnverifiedAdminEmail =
     Boolean(isSignedAccount && user?.email?.toLowerCase() === ADMIN_EMAIL && !user?.emailVerified);
 

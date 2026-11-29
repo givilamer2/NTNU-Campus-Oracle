@@ -215,6 +215,8 @@ jobs:
           GHCR_USERNAME: ${{ github.repository_owner }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           VM_HOST: ${{ steps.infrastructure.outputs.public_ip }}
           IMAGE_REF: ${{ steps.image.outputs.ref }}
         run: |
@@ -280,6 +282,16 @@ jobs:
 
           printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" |
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee /etc/ntnu-campus.env >/dev/null"
+          # Optional self-hosted Google OAuth. When these are unset the server
+          # simply reports google:false and email/password still works.
+          {
+            printf 'PUBLIC_ORIGIN=https://ntnucampus.duckdns.org\n'
+            printf 'ADMIN_EMAILS=%s\n' "${ADMIN_EMAILS:-givilamer2@gmail.com}"
+            if [ -n "${GOOGLE_CLIENT_ID:-}" ] && [ -n "${GOOGLE_CLIENT_SECRET:-}" ]; then
+              printf 'GOOGLE_CLIENT_ID=%s\n' "$GOOGLE_CLIENT_ID"
+              printf 'GOOGLE_CLIENT_SECRET=%s\n' "$GOOGLE_CLIENT_SECRET"
+            fi
+          } | ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee -a /etc/ntnu-campus.env >/dev/null"
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
             "sudo -n chown root:ubuntu /etc/ntnu-campus.env && sudo -n chmod 0640 /etc/ntnu-campus.env"
 
