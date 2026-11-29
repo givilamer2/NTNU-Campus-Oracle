@@ -226,6 +226,21 @@ jobs:
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n systemctl reload caddy"
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker info >/dev/null"
 
+          # Oracle's Ubuntu image ships an iptables INPUT chain that accepts only 22 and then
+          # REJECTs the rest, so Caddy's 80/443 are unreachable even though the OCI security
+          # list allows them. Enforce the rule on every deploy (idempotent) and persist it.
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n bash -s" <<'REMOTE_FIREWALL'
+          set -euo pipefail
+          if ! iptables -C INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT 2>/dev/null; then
+            iptables -I INPUT 1 -p tcp -m multiport --dports 80,443 -j ACCEPT
+          fi
+          if ! command -v netfilter-persistent >/dev/null 2>&1; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent >/dev/null 2>&1 || true
+          fi
+          netfilter-persistent save >/dev/null 2>&1 || true
+          iptables -S INPUT
+          REMOTE_FIREWALL
+
           printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" |
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee /etc/ntnu-campus.env >/dev/null"
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \

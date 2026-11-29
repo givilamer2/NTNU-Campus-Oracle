@@ -718,6 +718,48 @@ test('Remote player positions smoothly interpolate instead of snapping in stepHu
   assert.ok(updatedStored.x > 10.5 && updatedStored.x < 16, `Expected smooth lerp toward 16, got ${updatedStored.x}`);
 });
 
+test('Firestore checkpoint merges never rewind a remote avatar away from its live RTDB/WebSocket pose', () => {
+  const sim = createInitialSimulation(112);
+  const stats = randomizePlayerStats('Woman', 21);
+  const local = spawnHumanPlayer(
+    sim,
+    { playerId: 'pl_local', name: 'Local', gender: 'Woman', ...stats },
+    'u1',
+    true,
+  );
+  const remote: typeof local = {
+    ...local,
+    playerId: 'pl_remote',
+    name: 'Remote',
+    ownerUid: 'u2',
+    x: 10,
+    z: 10,
+    netX: 10,
+    netZ: 10,
+    netFacing: 0,
+  };
+  mergeRemotePlayers(sim, [remote], local.playerId, true);
+  const stored = sim.players.find((p) => p.playerId === 'pl_remote')!;
+
+  // Live RTDB/WebSocket packet advances the avatar to x=40 (handlers write netX directly)
+  stored.netX = 40;
+  stored.netZ = 10;
+
+  // A Firestore checkpoint (x=12) arrives afterwards while the live transport is up
+  mergeRemotePlayers(sim, [{ ...remote, x: 12, z: 10 }], local.playerId, true);
+  const afterCheckpoint = sim.players.find((p) => p.playerId === 'pl_remote')!;
+  assert.equal(afterCheckpoint.netX, 40, 'Live network pose wins over a Firestore checkpoint');
+  assert.equal(afterCheckpoint.netZ, 10);
+
+  // With no live transport the checkpoint is the freshest data and must be adopted
+  mergeRemotePlayers(sim, [{ ...remote, x: 12, z: 10 }], local.playerId, false);
+  assert.equal(sim.players.find((p) => p.playerId === 'pl_remote')!.netX, 12);
+
+  // Fresh join / reconnect (no prior live pose) also adopts the checkpoint
+  mergeRemotePlayers(sim, [{ ...remote, x: 7, z: 10 }], local.playerId);
+  assert.equal(sim.players.find((p) => p.playerId === 'pl_remote')!.netX, 7);
+});
+
 test('Player character has NPC-parity fields, freezes all NPC AI while human-controlled, and resumes autonomous AI when released', () => {
   const sim = createInitialSimulation(2027);
   const stats = randomizePlayerStats('Non-binary', 33);

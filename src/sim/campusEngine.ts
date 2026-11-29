@@ -2834,6 +2834,7 @@ export function mergeRemotePlayers(
   state: SimulationState,
   remotePlayers: HumanPlayerState[],
   localPlayerId: string | null,
+  preferLiveNet = false,
 ): void {
   const byId = new Map<string, HumanPlayerState>();
   for (const rp of remotePlayers) {
@@ -2862,6 +2863,13 @@ export function mergeRemotePlayers(
     };
     if (prev && rp.playerId !== localPlayerId) {
       const mergedNeeds = rp.needs ? { ...DEFAULT_PLAYER_NEEDS, ...rp.needs } : prev.needs;
+      // Firestore is only a periodic checkpoint; RTDB/WebSocket packets are the live stream.
+      // This merge re-runs whenever ANY player doc changes, so blindly adopting rp.x/rp.z
+      // would yank every remote avatar back to a stale checkpoint and rubber-band it.
+      // Callers pass preferLiveNet only while a live transport is actually connected, so a
+      // checkpoint still wins on fresh join or when RTDB/WebSocket is down.
+      const hasLiveNet =
+        preferLiveNet && prev.netX !== undefined && prev.netZ !== undefined;
       nextList.push({
         ...rp,
         personality: normalizedPersonality,
@@ -2870,13 +2878,13 @@ export function mergeRemotePlayers(
         z: prev.z,
         facing: prev.facing,
         walkDist: prev.walkDist,
-        netX: rp.x,
-        netZ: rp.z,
-        netFacing: rp.facing,
+        netX: hasLiveNet ? prev.netX : rp.x,
+        netZ: hasLiveNet ? prev.netZ : rp.z,
+        netFacing: hasLiveNet ? (prev.netFacing ?? rp.facing) : rp.facing,
         netVx: rp.vx,
         netVz: rp.vz,
-        jumpY: rp.jumpY ?? prev.jumpY ?? 0,
-        jumpVy: rp.jumpVy ?? prev.jumpVy ?? 0,
+        jumpY: hasLiveNet ? prev.jumpY : (rp.jumpY ?? prev.jumpY ?? 0),
+        jumpVy: hasLiveNet ? prev.jumpVy : (rp.jumpVy ?? prev.jumpVy ?? 0),
         needs: mergedNeeds,
         mood: rp.mood || evaluateMood({ ...rp, needs: mergedNeeds, personality: normalizedPersonality }),
         relationshipStatus: rp.relationshipStatus || prev.relationshipStatus || 'Single',

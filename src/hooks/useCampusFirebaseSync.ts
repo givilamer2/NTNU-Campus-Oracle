@@ -510,7 +510,9 @@ export function useCampusFirebaseSync(
               existing.chatMessage = (raw.chatMessage as string | null) || null;
             }
             if (typeof raw.chatSentAtMs === 'number') existing.chatSentAtMs = raw.chatSentAtMs;
-            existing.updatedMs = typeof raw.updatedMs === 'number' ? raw.updatedMs : Date.now();
+            // Stamp with local receive time rather than the sender's clock, which may be skewed.
+            // This value also drives the "is this player online" presence checks.
+            existing.updatedMs = Date.now();
           }
         }
         // Apply live RTDB deletions cleanly if removed there
@@ -1128,7 +1130,11 @@ export function useCampusFirebaseSync(
           }
         }
 
-        mergeRemotePlayers(simRef.current, list, localPlayerIdRef.current);
+        // Only let live RTDB/WebSocket poses outrank Firestore checkpoints while a live transport
+        // is actually connected; otherwise the checkpoint is the freshest data we have.
+        const liveTransportActive =
+          rtdbActiveRef.current || wsRef.current?.readyState === WebSocket.OPEN;
+        mergeRemotePlayers(simRef.current, list, localPlayerIdRef.current, liveTransportActive);
         onRemoteUpdateRef.current?.();
         setStatus((prev) => ({ ...prev, remotePlayers: list }));
       },

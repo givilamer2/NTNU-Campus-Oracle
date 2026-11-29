@@ -3253,21 +3253,25 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
         descend: Boolean(rawIn.descend),
       };
 
-      // Advance simulation continuously on fixed 0.05s steps for deterministic MMORPG sync
+      // NPC/world simulation advances on fixed 0.05s steps for deterministic MMORPG sync
       const activeScale = isPlayingRef.current ? timeScaleRef.current : 0.75;
       simAccum += dt;
       let simSteps = 0;
       while (simAccum >= 0.05 && simSteps < 4) {
         stepSimulation(s, 0.05, activeScale);
-        if (s.players.length > 0) {
-          const humanStepDt =
-            playModeActiveRef.current && activeScale === 0
-              ? 0.05
-              : 0.05 * Math.min(1.6, Math.max(0.5, activeScale || 0.75));
-          stepHumanPlayers(s, humanStepDt, localPlayerIdRef.current, worldPlayerInput);
-        }
         simAccum -= 0.05;
         simSteps++;
+      }
+
+      // Human players (local control + remote interpolation) advance every rendered frame.
+      // Stepping them on the 20Hz sim tick made the avatar and its 1:1 camera follow move in
+      // visible 50ms jumps; per-frame dt keeps movement frame-rate independent and smooth.
+      if (s.players.length > 0) {
+        const humanScale =
+          playModeActiveRef.current && activeScale === 0
+            ? 1
+            : Math.min(1.6, Math.max(0.5, activeScale || 0.75));
+        stepHumanPlayers(s, dt * humanScale, localPlayerIdRef.current, worldPlayerInput);
       }
 
       const elapsedSec = now * 0.001;
