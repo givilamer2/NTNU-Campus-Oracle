@@ -13,11 +13,26 @@ fi
 # redeploy. Format only when the device has no filesystem yet, so an existing
 # database is never wiped.
 DATA_MOUNT=/var/lib/ntnu-campus
-DATA_DEVICE=/dev/oracleoci/oraclevdb
+
+# OCI paravirtualized volumes usually appear as oraclevdb, but the name depends
+# on how many devices the image already has. Pick the first attached disk that
+# is not the boot device.
+find_data_device() {
+  for candidate in /dev/oracleoci/oraclevdb /dev/oracleoci/oraclevdc /dev/sdb /dev/vdb; do
+    if [ -b "$candidate" ]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+DATA_DEVICE="$(find_data_device || true)"
 
 sudo -n mkdir -p "$DATA_MOUNT"
 
-if [ -b "$DATA_DEVICE" ]; then
+if [ -n "$DATA_DEVICE" ]; then
+  echo "Using data volume $DATA_DEVICE"
   if ! sudo -n blkid "$DATA_DEVICE" >/dev/null 2>&1; then
     echo "Formatting new data volume $DATA_DEVICE"
     sudo -n mkfs.ext4 -F "$DATA_DEVICE"
@@ -30,11 +45,15 @@ if [ -b "$DATA_DEVICE" ]; then
     echo "$DATA_DEVICE $DATA_MOUNT ext4 defaults,nofail 0 2" | sudo -n tee -a /etc/fstab >/dev/null
   fi
 else
-  echo "No data volume attached; falling back to $DATA_MOUNT on the boot disk." >&2
+  echo "WARNING: no data volume found; the database will live on the boot disk." >&2
 fi
 
 sudo -n mkdir -p "$DATA_MOUNT/db"
 sudo -n chown -R 1000:1000 "$DATA_MOUNT/db"
+
+# Report where the database actually is, so a misconfigured volume is visible
+# in the deploy log instead of silently losing data on the next redeploy.
+echo "Database directory: $(df -h "$DATA_MOUNT/db" | tail -n 1)"
 
 previous_image="$(docker inspect --format '{{.Config.Image}}' ntnu-campus 2>/dev/null || true)"
 image_repository="${image%:*}"
