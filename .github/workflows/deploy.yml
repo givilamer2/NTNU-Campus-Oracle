@@ -209,7 +209,13 @@ jobs:
           fi
 
           ssh_options=(-i "$RUNNER_TEMP/ntnu-ssh/deploy_key" -o UserKnownHostsFile="$known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes)
-          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "cloud-init status --wait"
+          if ! ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "cloud-init status --wait"; then
+            echo "::group::Cloud-init diagnostics"
+            ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
+              "sudo cloud-init status --long; sudo journalctl -u cloud-init-local -u cloud-init -u cloud-config -u cloud-final --no-pager -n 120; sudo tail -n 120 /var/log/cloud-init-output.log" || true
+            echo "::endgroup::"
+            exit 1
+          fi
 
           printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" |
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee /etc/ntnu-campus.env >/dev/null"
