@@ -12,10 +12,10 @@
 ## Repository state
 
 - Repository: `givilamer2/NTNU-Campus`; active branch: `deploy`. `main` has not been changed.
-- Latest pushed commit: `ec924f2` (`Add local Nakama runtime stack`).
+- Latest pushed commit: `dd94441` (`Fail deployment early when credentials are missing`).
 - Prior relevant commits: `caca938` sets Terraform to 2 OCPUs / 12 GB; `7a386c5` contains earlier deployment workflow fixes/preflight.
-- Worktree was clean after pushing `ec924f2`.
-- Push-triggered runs conclude `action_required` with no jobs, but manual dispatch works. Latest dispatched run `46212197852` passed checks, published the ARM64 app image, initialized Terraform, then stopped at **Validate deployment prerequisites** because `DUCKDNS_TOKEN` is missing. Terraform apply was skipped and no VM has been provisioned.
+- Worktree was clean after pushing `dd94441`.
+- Push-triggered runs conclude `action_required` with no jobs, but manual dispatch works. Latest dispatched run `46212527707` passed dependency install, type-check, Nakama tests, and production build, then stopped at the early prerequisite guard because `DUCKDNS_TOKEN` is missing. It did not publish an image or initialize/apply Terraform. No VM has been provisioned. Earlier run `46212197852` did publish the ARM64 app image and initialize Terraform, but stopped before apply.
 - User requested the DuckDNS label `ntnucampus`; the resulting HTTPS URL is `https://ntnucampus.duckdns.org`.
 - `main` must remain untouched. Commit and push coherent work to `deploy` when continuing, unless the user asks otherwise.
 
@@ -46,6 +46,7 @@ This is a foundation, not a deployed or fully integrated migration:
 ## Suggested next-session sequence
 
 1. Use workflow dispatch (not push-triggered runs, which currently conclude `action_required`) after the user configures `DUCKDNS_TOKEN` securely in GitHub Actions secrets. If missing, deployment must stop before image publishing.
+2. The first successful provisioning run may stop at SSH host-key verification. Verify the observed fingerprint through a trusted channel, save it as `SSH_HOST_KEY_FINGERPRINT` in GitHub Actions secrets, then dispatch again. Never auto-trust a `ssh-keyscan` result or ask the user to paste a key into chat.
 2. Review and test `infra/nakama/runtime.ts` against the pinned/current Nakama runtime APIs. Fix functional issues before connecting the browser.
 3. Build local Compose for Nakama + PostgreSQL with health checks, private DB credentials, a persistent PostgreSQL volume, and the compiled runtime module. Pin image versions and verify ARM64 images.
 4. Design and implement a browser Nakama client/auth adapter plus the realtime match protocol. Keep Firebase untouched while running the new stack in local/dev mode; avoid a rushed all-at-once auth/data cutover.
