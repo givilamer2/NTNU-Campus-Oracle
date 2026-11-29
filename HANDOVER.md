@@ -15,7 +15,7 @@
 - Latest pushed commit: `ec924f2` (`Add local Nakama runtime stack`).
 - Prior relevant commits: `caca938` sets Terraform to 2 OCPUs / 12 GB; `7a386c5` contains earlier deployment workflow fixes/preflight.
 - Worktree was clean after pushing `ec924f2`.
-- The latest build run before hostname changes, `46210233001`, concluded `action_required` with no jobs; investigate/resolve the GitHub Actions approval or policy blocker. An earlier run `46208573509` failed at **Validate deployment prerequisites** because `DUCKDNS_TOKEN` was not set. Its build, type-check, ARM64 image, and Nakama runtime test steps completed before that guard. No Terraform apply ran and no VM has been provisioned.
+- Push-triggered runs conclude `action_required` with no jobs, but manual dispatch works. Latest dispatched run `46212197852` passed checks, published the ARM64 app image, initialized Terraform, then stopped at **Validate deployment prerequisites** because `DUCKDNS_TOKEN` is missing. Terraform apply was skipped and no VM has been provisioned.
 - User requested the DuckDNS label `ntnucampus`; the resulting HTTPS URL is `https://ntnucampus.duckdns.org`.
 - `main` must remain untouched. Commit and push coherent work to `deploy` when continuing, unless the user asks otherwise.
 
@@ -26,6 +26,7 @@
 - A first Nakama TypeScript runtime exists under `infra/nakama/`. It registers `campus_join_world` and an authoritative `campus_world` match, uses a spatial cell index to filter nearby-player updates, validates movement speed, and stores the active match ID using Nakama storage.
 - `compose.yaml` and `infra/nakama/Dockerfile` provide a local Nakama + PostgreSQL stack. The image and runtime were locally tested against Nakama 3.32.1; the RPC registers and rejects unauthenticated calls. This stack is not deployed or integrated with the browser.
 - The production application image builds successfully. The deployment workflow defaults the DuckDNS label to `ntnucampus` when `DUCKDNS_DOMAIN` is unset.
+- Deployment prerequisites now run before QEMU/ARM64 image publishing, so missing credentials fail early. The session's GitHub App cannot read or set Actions secrets/variables (settings API returns 403); do not try to bypass this or expose secret values.
 - Workflow now installs and tests the Nakama module. `bun run --cwd infra/nakama test`, app `bun run lint`, and `bun run build` passed locally before the latest push.
 - The runtime tests cover authenticated join, match creation/reuse, AOI delivery, AOI enter/exit, and implausible movement rejection.
 
@@ -44,7 +45,7 @@ This is a foundation, not a deployed or fully integrated migration:
 
 ## Suggested next-session sequence
 
-1. Confirm branch/worktree and inspect workflow run `46210233001`; resolve its `action_required` state. User has explicitly approved deployment to the requested hostname.
+1. Use workflow dispatch (not push-triggered runs, which currently conclude `action_required`) after the user configures `DUCKDNS_TOKEN` securely in GitHub Actions secrets. If missing, deployment must stop before image publishing.
 2. Review and test `infra/nakama/runtime.ts` against the pinned/current Nakama runtime APIs. Fix functional issues before connecting the browser.
 3. Build local Compose for Nakama + PostgreSQL with health checks, private DB credentials, a persistent PostgreSQL volume, and the compiled runtime module. Pin image versions and verify ARM64 images.
 4. Design and implement a browser Nakama client/auth adapter plus the realtime match protocol. Keep Firebase untouched while running the new stack in local/dev mode; avoid a rushed all-at-once auth/data cutover.
