@@ -422,8 +422,9 @@ function findActiveWorldMatch(nk: nkruntime.Nakama): nkruntime.Match | null {
   ]);
   if (objects.length === 0) return null;
 
-  const matchId = objects[0].value.matchId;
-  if (typeof matchId !== "string") return null;
+  const value = objects[0].value;
+  if (!isRecord(value) || typeof value.matchId !== "string") return null;
+  const matchId = value.matchId;
   const match = nk.matchGet(matchId);
   return match && match.label === CAMPUS_WORLD_LABEL ? match : null;
 }
