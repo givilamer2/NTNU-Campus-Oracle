@@ -4,13 +4,13 @@ After the one-time setup below, every push to `deploy` type-checks and builds th
 
 ## What this provisions
 
-- One Ubuntu 24.04 ARM VM (`VM.Standard.A1.Flex`, 1 OCPU, 6 GB RAM, 50 GB boot volume).
+- One Ubuntu 24.04 ARM VM (`VM.Standard.A1.Flex`, 2 OCPUs, 12 GB RAM, 50 GB boot volume).
 - A VCN, public subnet, internet gateway, and ingress rules for SSH, HTTP, and HTTPS.
 - Docker Engine, Caddy HTTPS reverse proxy, and the app container.
 - Immutable container tags based on the commit SHA, with rollback to the previous image if the health check fails.
 - A replaceable, stateless app container. Shared game state is stored in Firebase Firestore/Realtime Database, not on the VM's container filesystem; no VM data volume is mounted.
 
-The VM size is deliberately below the current Always Free A1 maximum. Oracle capacity and free-tier eligibility vary by region and account; confirm the selected resources in the OCI console before applying. Always Free resources can be reclaimed if Oracle deems an instance idle.
+The VM uses the 2 OCPU / 12 GB Always Free A1 allocation. Oracle capacity and free-tier eligibility vary by region and account; confirm the selected resources in the OCI console before applying. Always Free resources can be reclaimed if Oracle deems an instance idle.
 
 ## One-time setup
 
