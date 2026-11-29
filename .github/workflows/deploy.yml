@@ -212,7 +212,7 @@ jobs:
           if ! ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "cloud-init status --wait"; then
             cloud_init_status="$(ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo cloud-init status --long" 2>&1 || true)"
             printf '%s\n' "$cloud_init_status"
-            if ! grep -Fq "name not found: 'ubuntu'" <<< "$cloud_init_status"; then
+            if ! grep -Fq "Unknown user or group" <<< "$cloud_init_status"; then
               echo "::error::Cloud-init failed for a reason other than the known ubuntu-group ordering issue."
               exit 1
             fi
