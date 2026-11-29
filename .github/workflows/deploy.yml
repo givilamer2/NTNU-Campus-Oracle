@@ -79,12 +79,17 @@ jobs:
             echo "::error::Set the OCI_PRIVATE_KEY repository secret."
             missing=1
           elif ! install -m 700 -d "$RUNNER_TEMP/oci" \
+            || ! printf '%s' "$OCI_PRIVATE_KEY" | openssl rsa -check -noout >/dev/null 2>&1 \
             || ! printf '%s' "$OCI_PRIVATE_KEY" |
-              openssl rsa -traditional -check -noout -out "$RUNNER_TEMP/oci/oci_api_key.pem" >/dev/null 2>&1; then
+              openssl rsa -traditional -out "$RUNNER_TEMP/oci/oci_api_key.pem" >/dev/null 2>&1; then
             echo "::error::OCI_PRIVATE_KEY must be a valid unencrypted RSA PEM private key."
             missing=1
           else
             chmod 600 "$RUNNER_TEMP/oci/oci_api_key.pem"
+            if ! head -n 1 "$RUNNER_TEMP/oci/oci_api_key.pem" | grep -Fxq -- "-----BEGIN RSA PRIVATE KEY-----"; then
+              echo "::error::OCI_PRIVATE_KEY could not be normalized to PKCS#1 PEM."
+              missing=1
+            fi
             echo "OCI_private_key_path=$RUNNER_TEMP/oci/oci_api_key.pem" >> "$GITHUB_ENV"
             echo "TF_VAR_private_key_path=$RUNNER_TEMP/oci/oci_api_key.pem" >> "$GITHUB_ENV"
           fi

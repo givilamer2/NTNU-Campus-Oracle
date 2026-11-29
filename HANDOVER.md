@@ -26,7 +26,7 @@
 - A first Nakama TypeScript runtime exists under `infra/nakama/`. It registers `campus_join_world` and an authoritative `campus_world` match, uses a spatial cell index to filter nearby-player updates, validates movement speed, and stores the active match ID using Nakama storage.
 - `compose.yaml` and `infra/nakama/Dockerfile` provide a local Nakama + PostgreSQL stack. The image and runtime were locally tested against Nakama 3.32.1; the RPC registers and rejects unauthenticated calls. This stack is not deployed or integrated with the browser.
 - The production application image builds successfully. The deployment workflow defaults the DuckDNS label to `ntnucampus` when `DUCKDNS_DOMAIN` is unset.
-- Deployment prerequisites now run before QEMU/ARM64 image publishing, so missing credentials fail early. The session's GitHub App cannot read or set Actions secrets/variables (settings API returns 403); do not try to bypass this or expose secret values. The workflow now validates and normalizes `OCI_PRIVATE_KEY` into a protected PKCS#1 temporary file and uses `private_key_path` for both Terraform backend and provider authentication.
+- Deployment prerequisites now run before QEMU/ARM64 image publishing, so missing credentials fail early. The session's GitHub App cannot read or set Actions secrets/variables (settings API returns 403); do not try to bypass this or expose secret values. The workflow validates and normalizes `OCI_PRIVATE_KEY` into a protected PKCS#1 temporary file and uses `private_key_path` for both Terraform backend and provider authentication.
 - Workflow now installs and tests the Nakama module. `bun run --cwd infra/nakama test`, app `bun run lint`, and `bun run build` passed locally before the latest push.
 - The runtime tests cover authenticated join, match creation/reuse, AOI delivery, AOI enter/exit, and implausible movement rejection.
 
@@ -45,7 +45,7 @@ This is a foundation, not a deployed or fully integrated migration:
 
 ## Suggested next-session sequence
 
-1. Use workflow dispatch (not push-triggered runs, which currently conclude `action_required`) and confirm the private-key path resolves the OCI configuration error. If the key remains rejected, confirm the matching public key is uploaded for the OCI user and that its fingerprint exactly matches `OCI_FINGERPRINT`. The DuckDNS token has passed validation.
+1. Use workflow dispatch (not push-triggered runs, which currently conclude `action_required`). The current key-format check passes, but the prior OpenSSL normalization wrote a status string instead of the key; corrected normalization must be validated on the next run. The DuckDNS token has passed validation.
 2. The first successful provisioning run may stop at SSH host-key verification. Verify the observed fingerprint through a trusted channel, save it as `SSH_HOST_KEY_FINGERPRINT` in GitHub Actions secrets, then dispatch again. Never auto-trust a `ssh-keyscan` result or ask the user to paste a key into chat.
 2. Review and test `infra/nakama/runtime.ts` against the pinned/current Nakama runtime APIs. Fix functional issues before connecting the browser.
 3. Build local Compose for Nakama + PostgreSQL with health checks, private DB credentials, a persistent PostgreSQL volume, and the compiled runtime module. Pin image versions and verify ARM64 images.
