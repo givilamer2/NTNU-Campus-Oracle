@@ -46,7 +46,6 @@ In the repository's [Settings → Secrets and variables → Actions](https://git
 | `OCI_FINGERPRINT` | Fingerprint of the uploaded OCI API key |
 | `SSH_PUBLIC_KEY` | Public half of the VM deployment SSH keypair |
 | `SSH_ALLOWED_CIDR` | `0.0.0.0/0` for GitHub-hosted runners |
-| `DUCKDNS_DOMAIN` | `ntnucampus` (optional; this is the default) |
 | `OCI_COMPARTMENT_OCID` | Optional; omit to use the tenancy root |
 
 Add these **repository secrets**:
@@ -57,7 +56,7 @@ Add these **repository secrets**:
 - `GEMINI_API_KEY` (optional): enables the server-side NPC conversation feature.
 - `SSH_HOST_KEY_FINGERPRINT`: add this after the first run creates the VM.
 
-The repository is private, so the image is pushed to GHCR privately too. The workflow uses its short-lived `GITHUB_TOKEN` to publish and pull the image; after the first image is published, make sure the package grants this repository's Actions workflow access if prompted.
+The deployment workflow is configured for the requested `ntnucampus` label. The repository is private, so the image is pushed to GHCR privately too. The workflow uses its short-lived `GITHUB_TOKEN` to publish and pull the image; after the first image is published, make sure the package grants this repository's Actions workflow access if prompted.
 
 Set `DUCKDNS_TOKEN` before the first run. After Terraform creates the VM, the workflow reports its ED25519 host-key fingerprint and stops rather than connecting if `SSH_HOST_KEY_FINGERPRINT` is unset or does not match. Verify the fingerprint, save it as that repository secret, then rerun the workflow. From a trusted machine, you can inspect the host key with:
 
