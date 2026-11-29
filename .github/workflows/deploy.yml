@@ -236,3 +236,25 @@ jobs:
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
 
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "bash -s -- '$IMAGE_REF'" < infra/deploy-image.sh
+
+      - name: Verify public HTTPS deployment
+        env:
+          DOMAIN: ntnucampus.duckdns.org
+          PUBLIC_IP: ${{ steps.infrastructure.outputs.public_ip }}
+        run: |
+          set -euo pipefail
+          resolved_ip=""
+          for attempt in $(seq 1 36); do
+            resolved_ip="$(getent ahostsv4 "$DOMAIN" | awk 'NR == 1 {print $1; exit}' || true)"
+            if [ "$resolved_ip" = "$PUBLIC_IP" ]; then
+              health="$(curl --fail --silent --max-time 15 "https://$DOMAIN/api/health" 2>/dev/null || true)"
+              if [ -n "$health" ] && jq -e '.ok == true' >/dev/null <<< "$health" \
+                && curl --fail --silent --max-time 15 "https://$DOMAIN/" >/dev/null 2>&1; then
+                printf '%s\n' "$health"
+                exit 0
+              fi
+            fi
+            sleep 10
+          done
+          echo "::error::Public HTTPS health check did not succeed. DNS resolved to '${resolved_ip:-no address}', expected '$PUBLIC_IP'."
+          exit 1
