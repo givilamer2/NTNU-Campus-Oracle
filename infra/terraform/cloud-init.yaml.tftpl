@@ -41,9 +41,3 @@ runcmd:
   - [apt-get, update]
   - [apt-get, install, -y, caddy]
   - [systemctl, enable, --now, caddy]
-  # Oracle's Ubuntu images ship an iptables INPUT chain that only accepts 22 and then
-  # REJECTs everything else, which silently blocks Caddy's 80/443 even though the OCI
-  # security list allows them. Persist the rules so they survive reboots.
-  - [bash, -lc, "DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent"]
-  - [bash, -lc, "iptables -C INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp -m multiport --dports 80,443 -j ACCEPT"]
-  - [bash, -lc, "netfilter-persistent save"]
