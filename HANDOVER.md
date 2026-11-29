@@ -15,7 +15,7 @@
 - Latest pushed commit: `dd94441` (`Fail deployment early when credentials are missing`).
 - Prior relevant commits: `caca938` sets Terraform to 2 OCPUs / 12 GB; `7a386c5` contains earlier deployment workflow fixes/preflight.
 - Worktree was clean after pushing `dd94441`.
-- Push-triggered runs conclude `action_required` with no jobs, but manual dispatch works. Run `46213535954` passed checks and prerequisite validation and published an ARM64 app image. Terraform initialized, but apply failed before provisioning because OCI reported `did not find a proper configuration for private key`. No VM has been provisioned. The current workflow hardcodes the user's requested `ntnucampus` domain label to avoid stale repository-variable values.
+- Push-triggered runs conclude `action_required` with no jobs, but manual dispatch works. Runs `46213535954` and `46214587449` passed checks and prerequisite validation and published ARM64 app images. Terraform initialized, but apply failed before provisioning because OCI reported `did not find a proper configuration for private key`. No VM has been provisioned. The current workflow hardcodes the user's requested `ntnucampus` domain label and validates the OCI key as RSA PEM without printing it.
 - User requested the DuckDNS label `ntnucampus`; the resulting HTTPS URL is `https://ntnucampus.duckdns.org`.
 - `main` must remain untouched. Commit and push coherent work to `deploy` when continuing, unless the user asks otherwise.
 
@@ -45,7 +45,7 @@ This is a foundation, not a deployed or fully integrated migration:
 
 ## Suggested next-session sequence
 
-1. Use workflow dispatch (not push-triggered runs, which currently conclude `action_required`) after the user fixes the `OCI_PRIVATE_KEY` secret via GitHub UI. The DuckDNS token has passed validation. If prerequisites are missing, deployment must stop before image publishing.
+1. Use workflow dispatch (not push-triggered runs, which currently conclude `action_required`) and inspect the key-format preflight result. If valid RSA PEM still fails at apply, confirm the matching public key is uploaded for the OCI user and that its fingerprint exactly matches `OCI_FINGERPRINT`. The DuckDNS token has passed validation.
 2. The first successful provisioning run may stop at SSH host-key verification. Verify the observed fingerprint through a trusted channel, save it as `SSH_HOST_KEY_FINGERPRINT` in GitHub Actions secrets, then dispatch again. Never auto-trust a `ssh-keyscan` result or ask the user to paste a key into chat.
 2. Review and test `infra/nakama/runtime.ts` against the pinned/current Nakama runtime APIs. Fix functional issues before connecting the browser.
 3. Build local Compose for Nakama + PostgreSQL with health checks, private DB credentials, a persistent PostgreSQL volume, and the compiled runtime module. Pin image versions and verify ARM64 images.

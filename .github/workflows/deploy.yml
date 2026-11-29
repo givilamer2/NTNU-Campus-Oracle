@@ -78,6 +78,9 @@ jobs:
           if [ -z "$TF_VAR_private_key" ]; then
             echo "::error::Set the OCI_PRIVATE_KEY repository secret."
             missing=1
+          elif ! printf '%s' "$TF_VAR_private_key" | openssl rsa -check -noout >/dev/null 2>&1; then
+            echo "::error::OCI_PRIVATE_KEY must be a valid unencrypted RSA PEM private key."
+            missing=1
           fi
           if [ -z "$DUCKDNS_TOKEN" ]; then
             echo "::error::Set the DUCKDNS_TOKEN repository secret."

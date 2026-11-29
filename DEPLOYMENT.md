@@ -50,7 +50,7 @@ In the repository's [Settings → Secrets and variables → Actions](https://git
 
 Add these **repository secrets**:
 
-- `OCI_PRIVATE_KEY`: the unencrypted private half of the OCI API signing key.
+- `OCI_PRIVATE_KEY`: the unencrypted RSA PEM private half of the OCI API signing key, including its PEM header/footer. The workflow validates its format without printing it.
 - `DEPLOY_SSH_PRIVATE_KEY`: the private half of the VM deployment SSH keypair.
 - `DUCKDNS_TOKEN`: the update token shown in your DuckDNS account.
 - `GEMINI_API_KEY` (optional): enables the server-side NPC conversation feature.
