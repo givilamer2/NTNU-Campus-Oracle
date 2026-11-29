@@ -237,7 +237,7 @@ jobs:
 
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "bash -s -- '$IMAGE_REF'" < infra/deploy-image.sh
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
-            "sudo -n systemctl is-active caddy docker && sudo -n ss -lntp"
+            "sudo -n systemctl is-active caddy docker; sudo -n ss -lntp; sudo -n ufw status verbose || true; sudo -n iptables -S INPUT || true; sudo -n nft list ruleset || true"
 
       - name: Verify public HTTPS deployment
         env:
