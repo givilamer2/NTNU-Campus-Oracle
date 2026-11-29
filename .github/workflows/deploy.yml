@@ -94,6 +94,7 @@ jobs:
           install -m 700 -d "$RUNNER_TEMP"
           printf '%s\n' "$TF_VAR_private_key" > "$RUNNER_TEMP/oci_api_key.pem"
           chmod 600 "$RUNNER_TEMP/oci_api_key.pem"
+          export OCI_private_key_path="$RUNNER_TEMP/oci_api_key.pem"
           terraform init -input=false \
             -backend-config="bucket=$OCI_STATE_BUCKET" \
             -backend-config="namespace=$OCI_NAMESPACE" \
