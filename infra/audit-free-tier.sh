@@ -11,15 +11,22 @@ set -euo pipefail
 
 compartment="${OCI_COMPARTMENT_OCID:-$OCI_tenancy_ocid}"
 
+# The CLI reads credentials from a config file; inline auth flags are not accepted
+# by every subcommand, so materialize a temporary profile instead.
+oci_config="${RUNNER_TEMP:-/tmp}/oci/audit_config"
+cat > "$oci_config" <<CONFIG
+[DEFAULT]
+user=$OCI_user_ocid
+fingerprint=$OCI_fingerprint
+key_file=$OCI_private_key_path
+tenancy=$OCI_tenancy_ocid
+region=$OCI_region
+CONFIG
+chmod 600 "$oci_config"
+export OCI_CLI_CONFIG_FILE="$oci_config"
+
 oci_cli() {
-  local command="$1"
-  shift
-  oci --auth api_key "$command" "$@" \
-    --tenancy-ocid "$OCI_tenancy_ocid" \
-    --user-ocid "$OCI_user_ocid" \
-    --fingerprint "$OCI_fingerprint" \
-    --key-file "$OCI_private_key_path" \
-    --region "$OCI_region"
+  oci "$@"
 }
 
 echo "=== Always Free audit: region $OCI_region ==="
