@@ -8,7 +8,7 @@ After the one-time setup below, every push to `deploy` type-checks and builds th
 - A VCN, public subnet, internet gateway, and ingress rules for SSH, HTTP, and HTTPS.
 - Docker Engine, Caddy HTTPS reverse proxy, and the app container.
 - Immutable container tags based on the commit SHA, with rollback to the previous image if the health check fails.
-- A replaceable, stateless app container. Shared game state is stored in Firebase Firestore/Realtime Database, not on the VM's container filesystem; no VM data volume is mounted.
+- A replaceable app container backed by a dedicated 50 GB data volume. Shared game state lives in SQLite on that volume (`/var/lib/ntnu-campus/db/campus.sqlite`), so it survives container replacement and redeploys.
 
 The VM uses the 2 OCPU / 12 GB Always Free A1 allocation. Oracle capacity and free-tier eligibility vary by region and account; confirm the selected resources in the OCI console before applying. Always Free resources can be reclaimed if Oracle deems an instance idle.
 
@@ -79,9 +79,9 @@ docker logs -f ntnu-campus
 sudo journalctl -u caddy -f
 ```
 
-The game container is bound only to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Deployments replace the container, so don't store durable application data inside it. Current shared player/world/build data is synchronized to Firebase Firestore/Realtime Database, which is independent of the VM. Add `ntnucampus.duckdns.org` to Firebase Authentication's authorized domains and ensure the project's Firestore/Realtime Database rules are deployed. Google/Apple popup sign-in also depends on the corresponding OAuth provider settings in Firebase. Gemini and Firebase quotas or charges are separate from Oracle compute.
+The game container is bound only to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Deployments replace the container, so don't store durable application data inside it — the SQLite database lives on the mounted data volume instead. Authentication, storage, and realtime sync are all served by the app itself; there is no external backend dependency. Gemini quotas or charges are separate from Oracle compute.
 
-The local Nakama/PostgreSQL stack in `compose.yaml` is development-only at this stage. The deployed browser game still uses Firebase; Nakama is not yet a production dependency and its local database is not migrated or backed up on the VM.
+The local Nakama/PostgreSQL stack in `compose.yaml` is development-only at this stage. The deployed browser game does not use it; Nakama is not a production dependency and its local database is not migrated or backed up on the VM.
 
 To run that backend locally, copy `infra/nakama/.env.example` to the repository root as `.env`, replace the example database password, then run `docker compose up --build postgres nakama`. The database and Nakama HTTP/console ports are bound to loopback only. This does not start the browser app or connect it to Nakama.
 
