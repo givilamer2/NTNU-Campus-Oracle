@@ -12,13 +12,14 @@ set -euo pipefail
 compartment="${OCI_COMPARTMENT_OCID:-$OCI_tenancy_ocid}"
 
 oci_cli() {
-  oci --auth api_key \
+  local command="$1"
+  shift
+  oci --auth api_key "$command" "$@" \
     --tenancy-ocid "$OCI_tenancy_ocid" \
     --user-ocid "$OCI_user_ocid" \
     --fingerprint "$OCI_fingerprint" \
     --key-file "$OCI_private_key_path" \
-    --region "$OCI_region" \
-    "$@"
+    --region "$OCI_region"
 }
 
 echo "=== Always Free audit: region $OCI_region ==="
