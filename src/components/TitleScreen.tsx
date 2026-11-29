@@ -1,10 +1,20 @@
 import React, { useState } from 'react';
-import { Dices, Play, Sparkles, User, UserRound } from 'lucide-react';
+import { Dices, Hammer, LogIn, Play, Sparkles, User, UserRound } from 'lucide-react';
 import type { GenderIdentity } from '../sim/types';
 import type { CampusThemeTokens } from '../theme';
 
 interface TitleScreenProps {
   onStart: (name: string, gender: GenderIdentity) => void;
+  /** Enter the sandbox without creating a character or signing in. */
+  onStartCreatorMode: () => void;
+  /** Open the sign-in dialog so returning players can resume their account. */
+  onSignIn: () => void;
+  /** Signed-in player's display name, when available. */
+  accountName?: string | null;
+  /** True while a sign-in attempt is in flight. */
+  signingIn?: boolean;
+  /** Sign-in error to show inline on the greeting page. */
+  authError?: string | null;
   themeTokens: CampusThemeTokens;
 }
 
@@ -32,6 +42,11 @@ const GENDER_OPTIONS: {
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   onStart,
+  onStartCreatorMode,
+  onSignIn,
+  accountName = null,
+  signingIn = false,
+  authError = null,
   themeTokens,
 }) => {
   const [name, setName] = useState('');
@@ -67,6 +82,38 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             Campus Liv · Borgundfjorden
           </p>
         </div>
+
+        {accountName ? (
+          <div
+            className={`flex items-center justify-between gap-2 rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} px-3 py-2`}
+          >
+            <span className="text-[11px] font-extrabold truncate">
+              Signed in as {accountName}
+            </span>
+            <span className={`text-[10px] font-bold ${themeTokens.inkMuted} shrink-0`}>
+              Character loads automatically
+            </span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onSignIn}
+            disabled={signingIn}
+            className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-2xl text-xs font-extrabold ${themeTokens.surfaceAlt} ${themeTokens.border} ${themeTokens.surfaceHover} cursor-pointer disabled:opacity-60`}
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>{signingIn ? 'Signing in…' : 'Sign in to continue your campus'}</span>
+          </button>
+        )}
+
+        {authError && (
+          <p
+            role="alert"
+            className="text-[11px] font-bold text-rose-700 leading-snug text-center"
+          >
+            {authError}
+          </p>
+        )}
 
         <div className="space-y-1.5">
           <label
@@ -154,6 +201,26 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         >
           <Play className="w-4 h-4 fill-current" />
           <span>Enter Campus</span>
+        </button>
+
+        <div className="relative py-0.5">
+          <div className="absolute inset-0 flex items-center" aria-hidden="true">
+            <div className="w-full border-t border-current/15" />
+          </div>
+          <div className="relative flex justify-center">
+            <span className={`px-2 text-[10px] font-extrabold ${themeTokens.surface} ${themeTokens.inkMuted}`}>
+              OR
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onStartCreatorMode}
+          className={`w-full inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-2xl text-xs font-extrabold ${themeTokens.surfaceAlt} ${themeTokens.border} ${themeTokens.surfaceHover} cursor-pointer active:translate-y-[1px] transition-all`}
+        >
+          <Hammer className="w-4 h-4" />
+          <span>Play as Creator — no account needed</span>
         </button>
       </form>
     </div>

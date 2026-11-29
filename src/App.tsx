@@ -407,6 +407,27 @@ function CampusSimulatorApp() {
     [fbStatus.user, handleHudTick, publishOrUpdatePlayer, showFeedback, syncLatestStory],
   );
 
+  const handleStartCreatorMode = useCallback(() => {
+    // Sandbox entry: no character, no account. Creator Mode is the default open
+    // sandbox, so this just drops the player straight into the campus.
+    setPlayModeActive(false);
+    setFirstPersonMode(false);
+    setSelectedRef(null);
+    setPeekBuildingId(null);
+    setFollowSelected(true);
+    setMoveMode(false);
+    setSelectedBuildType(null);
+    setDemolishMode(false);
+    setSearchOpen(false);
+    setIsPlaying(true);
+    document.body.dataset.state = 'playing';
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    showFeedback('Creator Mode — build, move, and explore freely. No account needed.');
+    handleHudTick();
+  }, [handleHudTick, showFeedback]);
+
   const handleSelectEntity = useCallback(
     (ref: SelectedEntityRef) => {
       // In Play Mode, never select own local avatar via raycast
@@ -1135,6 +1156,11 @@ function CampusSimulatorApp() {
       {!isPlaying ? (
         <TitleScreen
           onStart={handleStart}
+          onStartCreatorMode={handleStartCreatorMode}
+          onSignIn={() => setAuthModalOpen(true)}
+          accountName={fbStatus.user?.displayName || fbStatus.user?.email || null}
+          signingIn={!fbStatus.authReady}
+          authError={fbStatus.syncError}
           themeTokens={themeTokens}
         />
       ) : (

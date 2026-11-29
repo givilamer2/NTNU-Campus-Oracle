@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -115,6 +117,35 @@ const WORLD_DOC_ID = 'alesund_main';
 function createClientSessionId(): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `tab_${Date.now().toString(36)}_${rand}`;
+}
+
+/**
+ * Turns a Firebase auth error into something a player can act on. The raw
+ * messages ("Firebase: Error (auth/unauthorized-domain)") are useless in the UI.
+ */
+export function describeAuthError(err: unknown, fallback: string): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized for Google sign-in. Add it under Firebase Console → Authentication → Settings → Authorized domains.';
+    case 'auth/operation-not-allowed':
+      return 'Google sign-in is not enabled. Turn it on under Firebase Console → Authentication → Sign-in method → Google.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the sign-in popup. Allow popups for this site and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in was cancelled.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method. Sign in that way instead.';
+    case 'auth/network-request-failed':
+      return 'Network error during sign-in. Check your connection and try again.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Wait a moment and try again.';
+    case 'auth/internal-error':
+      return 'Google sign-in failed. If you are in an in-app browser, open the site in Safari or Chrome.';
+    default:
+      return err instanceof Error && err.message ? err.message : fallback;
+  }
 }
 
 export function buildFriendshipId(uid1: string, uid2: string): string {
@@ -246,6 +277,14 @@ export function useCampusFirebaseSync(
   useEffect(() => {
     void testFirestoreConnection().then((ok) => {
       setStatus((prev) => ({ ...prev, connected: ok }));
+    });
+
+    // Completes a sign-in that used the redirect fallback (mobile / blocked popups).
+    void getRedirectResult(auth).catch((err) => {
+      setStatus((prev) => ({
+        ...prev,
+        syncError: describeAuthError(err, 'Google sign-in failed'),
+      }));
     });
 
     const unsubAuth = onAuthStateChanged(auth, (user) => {
@@ -1396,9 +1435,30 @@ export function useCampusFirebaseSync(
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      // Popups are blocked or unsupported in many mobile in-app browsers and in
+      // installed PWAs. Fall back to a full-page redirect, which always works.
+      const popupUnavailable =
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/web-storage-unsupported';
+      if (popupUnavailable) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setStatus((prev) => ({
+            ...prev,
+            syncError: describeAuthError(redirectErr, 'Google sign-in failed'),
+          }));
+          return;
+        }
+      }
       setStatus((prev) => ({
         ...prev,
-        syncError: err instanceof Error ? err.message : 'Google sign-in cancelled',
+        syncError: describeAuthError(err, 'Google sign-in cancelled'),
       }));
     }
   }, []);
@@ -1409,15 +1469,26 @@ export function useCampusFirebaseSync(
       await signInWithPopup(auth, appleProvider);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      const msg =
-        code === 'auth/operation-not-allowed'
-          ? 'Apple Sign-In needs to be enabled in Firebase Console (Authentication → Sign-in method → Apple).'
-          : err instanceof Error
-            ? err.message
-            : 'Apple sign-in cancelled';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, appleProvider);
+          return;
+        } catch (redirectErr) {
+          setStatus((prev) => ({
+            ...prev,
+            syncError: describeAuthError(redirectErr, 'Apple sign-in failed'),
+          }));
+          return;
+        }
+      }
       setStatus((prev) => ({
         ...prev,
-        syncError: msg,
+        syncError: describeAuthError(err, 'Apple sign-in cancelled'),
       }));
     }
   }, []);
