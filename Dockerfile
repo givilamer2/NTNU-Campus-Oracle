@@ -15,6 +15,7 @@ ENV PORT=3000
 COPY package.json bun.lock ./
 RUN bun install --production --frozen-lockfile
 COPY server.ts ./server.ts
+COPY server ./server
 COPY --from=build /app/dist ./dist
 
 EXPOSE 3000
