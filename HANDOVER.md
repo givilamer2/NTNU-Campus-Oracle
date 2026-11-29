@@ -12,25 +12,44 @@
 ## Repository state
 
 - Repository: `givilamer2/NTNU-Campus`; active branch: `deploy`. `main` has not been changed.
-- **The game is live at `https://ntnucampus.duckdns.org`** (HTTP 200, valid TLS, `/api/health` returns `{"ok":true}`).
-- Latest pushed commit: `66159df` (`Apply the VM firewall rule from the deploy step only`).
-- The VM **is provisioned** at `158.101.204.31` (OCI A1, 2 OCPU / 12 GB, eu-amsterdam-1). Terraform state lives in the `ntnu-campus-tfstate` bucket.
+- **The game is live at `https://ntnucampus.duckdns.org`** (HTTP 200, valid TLS, `/api/health` returns `{"ok":true,"backend":"local"}`).
+- **Firebase is gone.** Storage, auth, and realtime all run on the VM. See "Local backend" below.
+- Latest pushed commit: `6d8146b` (`Detect the data volume robustly and log where the database lives`).
+- The VM is at `158.101.204.31` (OCI A1, 2 OCPU / 12 GB, eu-amsterdam-1). Terraform state lives in the `ntnu-campus-tfstate` bucket.
 - Push-triggered runs still conclude `action_required` with no jobs; **use `gh workflow run deploy.yml --ref deploy`**.
-- Run `46280162763` deployed successfully end-to-end (image `ghcr.io/givilamer2/ntnu-campus:66159df…`).
 - `main` must remain untouched. Commit and push coherent work to `deploy` when continuing, unless the user asks otherwise.
+
+## Local backend (replaces Firebase)
+
+| Concern | Implementation |
+|---|---|
+| Storage | SQLite at `/var/lib/ntnu-campus/db/campus.sqlite` on a dedicated 50 GB block volume |
+| Documents | `server/db.ts` — one `documents` table keyed by `(collection, id)`, JSON1 queries |
+| Auth | `server/auth.ts` — scrypt passwords, opaque 30-day session tokens, server-side ownership |
+| REST | `server/api.ts` — `/api/docs/:collection[/:id]`, `/api/auth/*`, `/api/admin/*` |
+| Realtime | `server/realtime.ts` — `doc:change` events over the existing `/ws` socket |
+| Google (optional) | `server/google-oauth.ts` — plain OAuth 2.0/OIDC, enabled only when `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` are set |
+| Client | `src/services/localBackend.ts`; `useCampusFirebaseSync.ts` keeps its old public API |
+
+The `firebase` package and all Firestore rules/config files were deleted. `src/firebase.ts` is now a
+thin shim exporting `ADMIN_EMAIL` / `isAdminUser` so existing imports still work.
+
+**Data safety:** the volume is only formatted when `blkid` reports no filesystem, and both the volume
+and the instance have `prevent_destroy`. Verified: an account and player document created before a
+redeploy were still present afterwards.
+
+**Do not** put the firewall or volume setup in `cloud-init.yaml.tftpl`: changing `user_data` forces
+instance replacement, which `prevent_destroy` correctly blocks (this failed run `46279389798`).
+Both live in the deploy step instead.
 
 ## Resolved blocker: public HTTPS was unreachable
 
 Oracle's Ubuntu image ships an iptables `INPUT` chain that accepts only port 22 and then
 `REJECT`s everything else. The OCI security list already allowed 80/443, so the cloud side
-was fine — the VM itself was dropping the traffic, which made every public health check time
-out. The deploy step now enforces an idempotent
+was fine — the VM itself was dropping the traffic. The deploy step enforces an idempotent
 `iptables -I INPUT 1 -p tcp -m multiport --dports 80,443 -j ACCEPT` on every run and persists
 it with `netfilter-persistent`.
 
-Do **not** put this in `cloud-init.yaml.tftpl`: changing `user_data` forces instance
-replacement, and `lifecycle.prevent_destroy` correctly blocks that (this failed run
-`46279389798`). The deploy step covers both the existing VM and any future one.
 
 
 ## Implemented so far
