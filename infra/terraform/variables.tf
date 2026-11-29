@@ -13,10 +13,9 @@ variable "fingerprint" {
   type        = string
 }
 
-variable "private_key" {
-  description = "Private half of the OCI API-signing key. Store as a sensitive GitHub Actions secret."
+variable "private_key_path" {
+  description = "Path to the normalized OCI API-signing private key in the GitHub Actions runner temp directory."
   type        = string
-  sensitive   = true
 }
 
 variable "region" {

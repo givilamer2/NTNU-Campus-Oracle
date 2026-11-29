@@ -30,7 +30,6 @@ jobs:
       TF_VAR_tenancy_ocid: ${{ vars.OCI_TENANCY_OCID }}
       TF_VAR_user_ocid: ${{ vars.OCI_USER_OCID }}
       TF_VAR_fingerprint: ${{ vars.OCI_FINGERPRINT }}
-      TF_VAR_private_key: ${{ secrets.OCI_PRIVATE_KEY }}
       TF_VAR_region: ${{ vars.OCI_REGION }}
       TF_VAR_compartment_ocid: ${{ vars.OCI_COMPARTMENT_OCID }}
       TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
@@ -64,6 +63,7 @@ jobs:
         env:
           DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
           DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           missing=0
@@ -75,12 +75,18 @@ jobs:
             echo "::error::Set the OCI_NAMESPACE repository variable."
             missing=1
           fi
-          if [ -z "$TF_VAR_private_key" ]; then
+          if [ -z "$OCI_PRIVATE_KEY" ]; then
             echo "::error::Set the OCI_PRIVATE_KEY repository secret."
             missing=1
-          elif ! printf '%s' "$TF_VAR_private_key" | openssl rsa -check -noout >/dev/null 2>&1; then
+          elif ! install -m 700 -d "$RUNNER_TEMP/oci" \
+            || ! printf '%s' "$OCI_PRIVATE_KEY" |
+              openssl rsa -traditional -check -noout -out "$RUNNER_TEMP/oci/oci_api_key.pem" >/dev/null 2>&1; then
             echo "::error::OCI_PRIVATE_KEY must be a valid unencrypted RSA PEM private key."
             missing=1
+          else
+            chmod 600 "$RUNNER_TEMP/oci/oci_api_key.pem"
+            echo "OCI_private_key_path=$RUNNER_TEMP/oci/oci_api_key.pem" >> "$GITHUB_ENV"
+            echo "TF_VAR_private_key_path=$RUNNER_TEMP/oci/oci_api_key.pem" >> "$GITHUB_ENV"
           fi
           if [ -z "$DUCKDNS_TOKEN" ]; then
             echo "::error::Set the DUCKDNS_TOKEN repository secret."
@@ -128,11 +134,7 @@ jobs:
           set -euo pipefail
           test -n "$OCI_STATE_BUCKET" || { echo "::error::Set the OCI_STATE_BUCKET repository variable."; exit 1; }
           test -n "$OCI_NAMESPACE" || { echo "::error::Set the OCI_NAMESPACE repository variable."; exit 1; }
-          test -n "$TF_VAR_private_key" || { echo "::error::Set the OCI_PRIVATE_KEY repository secret."; exit 1; }
-          install -m 700 -d "$RUNNER_TEMP"
-          printf '%s\n' "$TF_VAR_private_key" > "$RUNNER_TEMP/oci_api_key.pem"
-          chmod 600 "$RUNNER_TEMP/oci_api_key.pem"
-          export OCI_private_key_path="$RUNNER_TEMP/oci_api_key.pem"
+          test -s "$OCI_private_key_path" || { echo "::error::OCI API signing key file was not prepared."; exit 1; }
           terraform init -input=false \
             -backend-config="bucket=$OCI_STATE_BUCKET" \
             -backend-config="namespace=$OCI_NAMESPACE" \
