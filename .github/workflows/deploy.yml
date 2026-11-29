@@ -100,6 +100,15 @@ jobs:
             -backend-config="namespace=$OCI_NAMESPACE" \
             -backend-config="key=ntnu-campus/prod/terraform.tfstate"
 
+      - name: Validate deployment prerequisites
+        env:
+          DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$DUCKDNS_TOKEN" || { echo "::error::Set the DUCKDNS_TOKEN repository secret."; exit 1; }
+          test -n "$DEPLOY_SSH_PRIVATE_KEY" || { echo "::error::Set the DEPLOY_SSH_PRIVATE_KEY repository secret."; exit 1; }
+
       - name: Apply infrastructure
         id: infrastructure
         working-directory: infra/terraform
@@ -131,7 +140,7 @@ jobs:
           DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
           SSH_HOST_KEY_FINGERPRINT: ${{ secrets.SSH_HOST_KEY_FINGERPRINT }}
           GHCR_USERNAME: ${{ github.repository_owner }}
-          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VM_HOST: ${{ steps.infrastructure.outputs.public_ip }}
           IMAGE_REF: ${{ steps.image.outputs.ref }}
@@ -139,7 +148,7 @@ jobs:
           set -euo pipefail
           test -n "$DEPLOY_SSH_PRIVATE_KEY"
           test -n "$GHCR_USERNAME"
-          test -n "$GHCR_PULL_TOKEN"
+          test -n "$GHCR_TOKEN"
           install -m 700 -d "$RUNNER_TEMP/ntnu-ssh"
           printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ntnu-ssh/deploy_key"
           chmod 600 "$RUNNER_TEMP/ntnu-ssh/deploy_key"
@@ -170,7 +179,7 @@ jobs:
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee /etc/ntnu-campus.env >/dev/null"
 
           trap 'ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker logout ghcr.io >/dev/null 2>&1 || true" || true' EXIT
-          printf '%s' "$GHCR_PULL_TOKEN" |
+          printf '%s' "$GHCR_TOKEN" |
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
 
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "bash -s -- '$IMAGE_REF'" < infra/deploy-image.sh

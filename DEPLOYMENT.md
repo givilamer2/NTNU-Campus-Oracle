@@ -8,6 +8,7 @@ After the one-time setup below, every push to `deploy` type-checks and builds th
 - A VCN, public subnet, internet gateway, and ingress rules for SSH, HTTP, and HTTPS.
 - Docker Engine, Caddy HTTPS reverse proxy, and the app container.
 - Immutable container tags based on the commit SHA, with rollback to the previous image if the health check fails.
+- A replaceable, stateless app container. Shared game state is stored in Firebase Firestore/Realtime Database, not on the VM's container filesystem; no VM data volume is mounted.
 
 The VM size is deliberately below the current Always Free A1 maximum. Oracle capacity and free-tier eligibility vary by region and account; confirm the selected resources in the OCI console before applying. Always Free resources can be reclaimed if Oracle deems an instance idle.
 
@@ -52,12 +53,11 @@ Add these **repository secrets**:
 
 - `OCI_PRIVATE_KEY`: the unencrypted private half of the OCI API signing key.
 - `DEPLOY_SSH_PRIVATE_KEY`: the private half of the VM deployment SSH keypair.
-- `GHCR_PULL_TOKEN`: a classic GitHub personal access token, created by the repository owner, with `read:packages` and `repo` scopes so the VM can pull the private GHCR image.
 - `DUCKDNS_TOKEN`: the update token shown in your DuckDNS account.
 - `GEMINI_API_KEY` (optional): enables the server-side NPC conversation feature.
 - `SSH_HOST_KEY_FINGERPRINT`: add this after the first run creates the VM.
 
-The repository is private, so the image is pushed to GHCR privately too. Make sure the token owner can read the package. After the first image is published, GitHub may show a package access prompt to link it to this repository; grant the repository Actions access if prompted.
+The repository is private, so the image is pushed to GHCR privately too. The workflow uses its short-lived `GITHUB_TOKEN` to publish and pull the image; after the first image is published, make sure the package grants this repository's Actions workflow access if prompted.
 
 Set `DUCKDNS_TOKEN` before the first run. After Terraform creates the VM, the workflow reports its ED25519 host-key fingerprint and stops rather than connecting if `SSH_HOST_KEY_FINGERPRINT` is unset or does not match. Verify the fingerprint, save it as that repository secret, then rerun the workflow. From a trusted machine, you can inspect the host key with:
 
@@ -80,7 +80,7 @@ docker logs -f ntnu-campus
 sudo journalctl -u caddy -f
 ```
 
-The game container is bound only to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Firebase remains an external dependency: authorize the hostname in Firebase Authentication and ensure the project's Firestore/Realtime Database rules are deployed. Gemini and Firebase quotas or charges are separate from Oracle compute.
+The game container is bound only to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Deployments replace the container, so don't store durable application data inside it. Current shared player/world/build data is synchronized to Firebase Firestore/Realtime Database, which is independent of the VM; authorize the hostname in Firebase Authentication and ensure the project's Firestore/Realtime Database rules are deployed. Gemini and Firebase quotas or charges are separate from Oracle compute.
 
 ## Important
 
