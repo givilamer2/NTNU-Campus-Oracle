@@ -210,15 +210,26 @@ jobs:
 
           ssh_options=(-i "$RUNNER_TEMP/ntnu-ssh/deploy_key" -o UserKnownHostsFile="$known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes)
           if ! ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "cloud-init status --wait"; then
-            echo "::group::Cloud-init diagnostics"
-            ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
-              "sudo cloud-init status --long; sudo journalctl -u cloud-init-local -u cloud-init -u cloud-config -u cloud-final --no-pager -n 120; sudo tail -n 120 /var/log/cloud-init-output.log" || true
-            echo "::endgroup::"
-            exit 1
+            cloud_init_status="$(ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo cloud-init status --long" 2>&1 || true)"
+            printf '%s\n' "$cloud_init_status"
+            if ! grep -Fq "name not found: 'ubuntu'" <<< "$cloud_init_status"; then
+              echo "::error::Cloud-init failed for a reason other than the known ubuntu-group ordering issue."
+              exit 1
+            fi
+            echo "::warning::Repairing files skipped by cloud-init's ubuntu-group ordering issue."
           fi
+
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n install -d -m 0755 /etc/caddy"
+          printf 'ntnucampus.duckdns.org {\n  reverse_proxy 127.0.0.1:3000\n}\n' |
+            ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n tee /etc/caddy/Caddyfile >/dev/null"
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n systemctl enable --now docker caddy"
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n systemctl reload caddy"
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker info >/dev/null"
 
           printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" |
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee /etc/ntnu-campus.env >/dev/null"
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
+            "sudo -n chown root:ubuntu /etc/ntnu-campus.env && sudo -n chmod 0640 /etc/ntnu-campus.env"
 
           trap 'ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker logout ghcr.io >/dev/null 2>&1 || true" || true' EXIT
           printf '%s' "$GHCR_TOKEN" |

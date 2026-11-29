@@ -10,8 +10,8 @@ packages:
 
 write_files:
   - path: /etc/ntnu-campus.env
-    owner: root:ubuntu
-    permissions: "0640"
+    owner: root:root
+    permissions: "0600"
     content: |
       GEMINI_API_KEY=
   - path: /etc/sudoers.d/ntnu-campus-deploy
@@ -28,6 +28,8 @@ write_files:
       }
 
 runcmd:
+  - [chown, root:ubuntu, /etc/ntnu-campus.env]
+  - [chmod, "0640", /etc/ntnu-campus.env]
   - [install, -m, "0755", -d, /etc/apt/keyrings]
   - [bash, -lc, "curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc"]
   - [chmod, a+r, /etc/apt/keyrings/docker.asc]
