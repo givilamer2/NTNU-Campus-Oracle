@@ -1,0 +1,176 @@
+name: Deploy to Oracle Cloud
+
+on:
+  push:
+    branches:
+      - deploy
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: oracle-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      OCI_STATE_BUCKET: ${{ vars.OCI_STATE_BUCKET }}
+      OCI_NAMESPACE: ${{ vars.OCI_NAMESPACE }}
+      OCI_tenancy_ocid: ${{ vars.OCI_TENANCY_OCID }}
+      OCI_user_ocid: ${{ vars.OCI_USER_OCID }}
+      OCI_fingerprint: ${{ vars.OCI_FINGERPRINT }}
+      OCI_region: ${{ vars.OCI_REGION }}
+      OCI_private_key_path: ${{ runner.temp }}/oci_api_key.pem
+      OCI_auth: APIKey
+      TF_VAR_tenancy_ocid: ${{ vars.OCI_TENANCY_OCID }}
+      TF_VAR_user_ocid: ${{ vars.OCI_USER_OCID }}
+      TF_VAR_fingerprint: ${{ vars.OCI_FINGERPRINT }}
+      TF_VAR_private_key: ${{ secrets.OCI_PRIVATE_KEY }}
+      TF_VAR_region: ${{ vars.OCI_REGION }}
+      TF_VAR_compartment_ocid: ${{ vars.OCI_COMPARTMENT_OCID }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+      TF_VAR_ssh_allowed_cidr: ${{ vars.SSH_ALLOWED_CIDR }}
+      TF_VAR_duckdns_domain: ${{ vars.DUCKDNS_DOMAIN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Type-check
+        run: bun run lint
+
+      - name: Verify production build
+        run: bun run build
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish ARM64 image
+        id: image
+        run: |
+          image_ref="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          docker buildx build \
+            --platform linux/arm64 \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --tag "$image_ref" \
+            --push .
+          echo "ref=$image_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Initialize Terraform
+        working-directory: infra/terraform
+        run: |
+          set -euo pipefail
+          test -n "$OCI_STATE_BUCKET" || { echo "::error::Set the OCI_STATE_BUCKET repository variable."; exit 1; }
+          test -n "$OCI_NAMESPACE" || { echo "::error::Set the OCI_NAMESPACE repository variable."; exit 1; }
+          test -n "$TF_VAR_private_key" || { echo "::error::Set the OCI_PRIVATE_KEY repository secret."; exit 1; }
+          install -m 700 -d "$RUNNER_TEMP"
+          printf '%s\n' "$TF_VAR_private_key" > "$OCI_private_key_path"
+          chmod 600 "$OCI_private_key_path"
+          terraform init -input=false \
+            -backend-config="bucket=$OCI_STATE_BUCKET" \
+            -backend-config="namespace=$OCI_NAMESPACE" \
+            -backend-config="key=ntnu-campus/prod/terraform.tfstate"
+
+      - name: Apply infrastructure
+        id: infrastructure
+        working-directory: infra/terraform
+        run: |
+          terraform apply -input=false -auto-approve -lock-timeout=5m
+          echo "public_ip=$(terraform output -raw public_ip)" >> "$GITHUB_OUTPUT"
+          echo "duckdns_domain=$(terraform output -raw duckdns_domain)" >> "$GITHUB_OUTPUT"
+
+      - name: Update DuckDNS record
+        env:
+          DUCKDNS_DOMAIN: ${{ steps.infrastructure.outputs.duckdns_domain }}
+          DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
+          PUBLIC_IP: ${{ steps.infrastructure.outputs.public_ip }}
+        run: |
+          set -euo pipefail
+          test -n "$DUCKDNS_TOKEN"
+          response="$(curl --fail --silent --show-error --get \
+            --data-urlencode "domains=$DUCKDNS_DOMAIN" \
+            --data-urlencode "token=$DUCKDNS_TOKEN" \
+            --data-urlencode "ip=$PUBLIC_IP" \
+            https://www.duckdns.org/update)"
+          if [ "$response" != "OK" ]; then
+            echo "::error::DuckDNS did not accept the DNS update."
+            exit 1
+          fi
+
+      - name: Deploy to Oracle VM
+        env:
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          SSH_HOST_KEY_FINGERPRINT: ${{ secrets.SSH_HOST_KEY_FINGERPRINT }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VM_HOST: ${{ steps.infrastructure.outputs.public_ip }}
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_SSH_PRIVATE_KEY"
+          test -n "$GHCR_USERNAME"
+          test -n "$GHCR_PULL_TOKEN"
+          install -m 700 -d "$RUNNER_TEMP/ntnu-ssh"
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ntnu-ssh/deploy_key"
+          chmod 600 "$RUNNER_TEMP/ntnu-ssh/deploy_key"
+
+          known_hosts="$RUNNER_TEMP/ntnu-ssh/known_hosts"
+          for attempt in $(seq 1 60); do
+            if ssh-keyscan -T 5 -t ed25519 "$VM_HOST" > "$known_hosts" 2>/dev/null && [ -s "$known_hosts" ]; then
+              break
+            fi
+            sleep 10
+          done
+          test -s "$known_hosts" || { echo "Could not read the VM SSH host key." >&2; exit 1; }
+
+          actual_fingerprint="$(ssh-keygen -lf "$known_hosts" -E sha256 | awk '{print $2}' | sort -u)"
+          if [ -z "$SSH_HOST_KEY_FINGERPRINT" ]; then
+            echo "::error::Set the SSH_HOST_KEY_FINGERPRINT repository secret. Observed fingerprint(s): $actual_fingerprint"
+            exit 1
+          fi
+          if ! grep -Fxq "$SSH_HOST_KEY_FINGERPRINT" <<< "$actual_fingerprint"; then
+            echo "::error::The VM SSH host fingerprint does not match SSH_HOST_KEY_FINGERPRINT."
+            exit 1
+          fi
+
+          ssh_options=(-i "$RUNNER_TEMP/ntnu-ssh/deploy_key" -o UserKnownHostsFile="$known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes)
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "cloud-init status --wait"
+
+          printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" |
+            ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee /etc/ntnu-campus.env >/dev/null"
+
+          trap 'ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker logout ghcr.io >/dev/null 2>&1 || true" || true' EXIT
+          printf '%s' "$GHCR_PULL_TOKEN" |
+            ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
+
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "bash -s -- '$IMAGE_REF'" < infra/deploy-image.sh
