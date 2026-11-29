@@ -1474,22 +1474,6 @@ function CampusSimulatorApp() {
             onConfirm={handleConfirmPlayerSetup}
           />
 
-          <AuthModal
-            open={authModalOpen}
-            user={fbStatus.user}
-            isAdmin={fbStatus.isAdmin}
-            themeTokens={themeTokens}
-            onClose={() => setAuthModalOpen(false)}
-            onSignInGoogle={signInHost}
-            onSignInApple={signInApple}
-            onSignInPassword={signInWithPassword}
-            onSignUpPassword={signUpWithPassword}
-            onResetPassword={resetPasswordByIdentifier}
-            onResendVerification={resendVerificationEmail}
-            onRefreshUser={refreshAuthUser}
-            onSignOut={signOutHost}
-          />
-
           <AdminPanelModal
             open={adminPanelOpen}
             isAdmin={fbStatus.isAdmin}
@@ -1581,6 +1565,23 @@ function CampusSimulatorApp() {
           )}
         </>
       )}
+
+      {/* Rendered outside the isPlaying branch so the greeting page can sign in too. */}
+      <AuthModal
+        open={authModalOpen}
+        user={fbStatus.user}
+        isAdmin={fbStatus.isAdmin}
+        themeTokens={themeTokens}
+        onClose={() => setAuthModalOpen(false)}
+        onSignInGoogle={signInHost}
+        onSignInApple={signInApple}
+        onSignInPassword={signInWithPassword}
+        onSignUpPassword={signUpWithPassword}
+        onResetPassword={resetPasswordByIdentifier}
+        onResendVerification={resendVerificationEmail}
+        onRefreshUser={refreshAuthUser}
+        onSignOut={signOutHost}
+      />
     </main>
   );
 }
