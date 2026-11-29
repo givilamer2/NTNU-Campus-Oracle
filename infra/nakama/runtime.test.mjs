@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
+import { test } from "node:test";
 import vm from "node:vm";
 
 const source = await readFile(new URL("./build/index.js", import.meta.url), "utf8");

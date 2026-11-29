@@ -1,13 +1,10 @@
-FROM node:22-slim AS module-build
+FROM oven/bun:1.4.5 AS module-build
 
 WORKDIR /src
-COPY package.json ./
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends git ca-certificates \
-  && rm -rf /var/lib/apt/lists/* \
-  && npm install --ignore-scripts
-COPY runtime.ts test.mjs tsconfig.json ./
-RUN npx tsc --project tsconfig.json && node --test test.mjs
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY runtime.ts runtime.test.mjs tsconfig.json ./
+RUN bun run test
 
 FROM heroiclabs/nakama:3.32.1
 

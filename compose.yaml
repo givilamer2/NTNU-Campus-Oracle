@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: nakama
       POSTGRES_USER: nakama
-      POSTGRES_PASSWORD: ${NAKAMA_DB_PASSWORD:?Set NAKAMA_DB_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${NAKAMA_DB_PASSWORD:?required}
     volumes:
       - nakama-postgres:/var/lib/postgresql/data
     ports:
@@ -26,7 +26,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      NAKAMA_DB_PASSWORD: ${NAKAMA_DB_PASSWORD:?Set NAKAMA_DB_PASSWORD in .env}
+      NAKAMA_DB_PASSWORD: ${NAKAMA_DB_PASSWORD:?required}
     entrypoint: "/bin/sh"
     command:
       - "-ec"

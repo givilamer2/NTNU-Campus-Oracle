@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "build": "tsc --project tsconfig.json",
-    "test": "bun run build && node --test test.mjs"
+    "test": "bun run build && bun test runtime.test.mjs"
   },
   "devDependencies": {
     "nakama-runtime": "https://github.com/heroiclabs/nakama-common",

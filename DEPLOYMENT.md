@@ -30,7 +30,7 @@ The OCI region defaults to `eu-amsterdam-1`; Terraform selects an availability d
 
 ### 3. Get a free hostname
 
-Cloudflare provides DNS hosting for domains you already own; it does not provide free domain registration. For a free subdomain, sign in to [DuckDNS](https://www.duckdns.org/) and register the label `ntnu-campus`. Set `DUCKDNS_DOMAIN` to `ntnu-campus` (not `.duckdns.org`). The workflow updates its IPv4 record to the VM's current public IP after each Terraform apply.
+Cloudflare provides DNS hosting for domains you already own; it does not provide free domain registration. For the requested free hostname, sign in to [DuckDNS](https://www.duckdns.org/) and register the label `ntnucampus`. The game URL will be `https://ntnucampus.duckdns.org`. The workflow defaults to the `ntnucampus` label; set the `DUCKDNS_DOMAIN` repository variable only if you later choose a different label. It updates the IPv4 record to the VM's current public IP after each Terraform apply.
 
 ### 4. Add GitHub Actions settings
 
@@ -46,7 +46,7 @@ In the repository's [Settings → Secrets and variables → Actions](https://git
 | `OCI_FINGERPRINT` | Fingerprint of the uploaded OCI API key |
 | `SSH_PUBLIC_KEY` | Public half of the VM deployment SSH keypair |
 | `SSH_ALLOWED_CIDR` | `0.0.0.0/0` for GitHub-hosted runners |
-| `DUCKDNS_DOMAIN` | `ntnu-campus` |
+| `DUCKDNS_DOMAIN` | `ntnucampus` (optional; this is the default) |
 | `OCI_COMPARTMENT_OCID` | Optional; omit to use the tenancy root |
 
 Add these **repository secrets**:
@@ -80,7 +80,11 @@ docker logs -f ntnu-campus
 sudo journalctl -u caddy -f
 ```
 
-The game container is bound only to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Deployments replace the container, so don't store durable application data inside it. Current shared player/world/build data is synchronized to Firebase Firestore/Realtime Database, which is independent of the VM; authorize the hostname in Firebase Authentication and ensure the project's Firestore/Realtime Database rules are deployed. Gemini and Firebase quotas or charges are separate from Oracle compute.
+The game container is bound only to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Deployments replace the container, so don't store durable application data inside it. Current shared player/world/build data is synchronized to Firebase Firestore/Realtime Database, which is independent of the VM. Add `ntnucampus.duckdns.org` to Firebase Authentication's authorized domains and ensure the project's Firestore/Realtime Database rules are deployed. Google/Apple popup sign-in also depends on the corresponding OAuth provider settings in Firebase. Gemini and Firebase quotas or charges are separate from Oracle compute.
+
+The local Nakama/PostgreSQL stack in `compose.yaml` is development-only at this stage. The deployed browser game still uses Firebase; Nakama is not yet a production dependency and its local database is not migrated or backed up on the VM.
+
+To run that backend locally, copy `infra/nakama/.env.example` to the repository root as `.env`, replace the example database password, then run `docker compose up --build postgres nakama`. The database and Nakama HTTP/console ports are bound to loopback only. This does not start the browser app or connect it to Nakama.
 
 ## Important
 

@@ -35,7 +35,7 @@ jobs:
       TF_VAR_compartment_ocid: ${{ vars.OCI_COMPARTMENT_OCID }}
       TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
       TF_VAR_ssh_allowed_cidr: ${{ vars.SSH_ALLOWED_CIDR }}
-      TF_VAR_duckdns_domain: ${{ vars.DUCKDNS_DOMAIN }}
+      TF_VAR_duckdns_domain: ${{ vars.DUCKDNS_DOMAIN || 'ntnucampus' }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
