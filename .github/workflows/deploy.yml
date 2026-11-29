@@ -5,6 +5,11 @@ on:
     branches:
       - deploy
   workflow_dispatch:
+    inputs:
+      audit_only:
+        description: 'Only run the read-only Always Free audit (skip deploy)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,7 +20,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  audit:
+    if: ${{ inputs.audit_only }}
+    runs-on: ubuntu-latest
+    env:
+      OCI_tenancy_ocid: ${{ vars.OCI_TENANCY_OCID }}
+      OCI_user_ocid: ${{ vars.OCI_USER_OCID }}
+      OCI_fingerprint: ${{ vars.OCI_FINGERPRINT }}
+      OCI_region: ${{ vars.OCI_REGION }}
+      OCI_COMPARTMENT_OCID: ${{ vars.OCI_COMPARTMENT_OCID }}
+      OCI_NAMESPACE: ${{ vars.OCI_NAMESPACE }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Prepare OCI signing key
+        env:
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$OCI_PRIVATE_KEY" || { echo "::error::Set the OCI_PRIVATE_KEY repository secret."; exit 1; }
+          install -m 700 -d "$RUNNER_TEMP/oci"
+          printf '%s' "$OCI_PRIVATE_KEY" | openssl rsa -traditional -out "$RUNNER_TEMP/oci/oci_api_key.pem" >/dev/null 2>&1
+          chmod 600 "$RUNNER_TEMP/oci/oci_api_key.pem"
+          echo "OCI_private_key_path=$RUNNER_TEMP/oci/oci_api_key.pem" >> "$GITHUB_ENV"
+
+      - name: Install OCI CLI
+        run: python3 -m pip install --quiet --disable-pip-version-check oci-cli
+
+      - name: Run read-only Always Free audit
+        run: bash infra/audit-free-tier.sh
+
   deploy:
+    if: ${{ !inputs.audit_only }}
     runs-on: ubuntu-latest
     env:
       TF_IN_AUTOMATION: "true"
