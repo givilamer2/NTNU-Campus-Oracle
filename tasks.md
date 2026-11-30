@@ -27,9 +27,9 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Game-only deploy workflow for replacing only the frontend image — run `46486679208`
 - [x] Single config switch for custom vs Firebase game: `config/game-backend.json`
       (custom path verified in runs `46487924432`/`46488833909`)
-- [x] Vendored legacy Firebase game + `Dockerfile.game.firebase`
-- [x] Firebase mode verified live in production: run `46511877078`; Firestore
-      reads/writes succeed, `/ws` is not proxied
+- [x] Vendored AI Studio Firebase game + `Dockerfile.game.firebase`
+- [x] AI Studio Firebase game verified live: run `46537802415`; Firestore
+      reads/writes and `/api/health` succeed, `/ws` is not proxied
 - [x] Pointer lock no longer auto-starts in Play Mode, so the HUD Sign In button
       is clickable; Google popup verified to reach accounts.google.com
 - [x] Backup verified against the renamed API container: run `46486266547`

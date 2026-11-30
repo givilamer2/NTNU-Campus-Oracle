@@ -42,14 +42,14 @@ Caddy (:443, automatic TLS)
   │   /ws* (firebase) ─►  no proxy; game returns 404
   ├── everything else ──►  game container (:3000, nginx)
   │                           ├── custom: Vite build in src/
-  │                           └── firebase: legacy snapshot in firebase-game/
+  │                           └── firebase: AI Studio snapshot in firebase-game/
   └── https://<domain>:9443 ─►  Beszel hub (:8090) + agent
 ```
 
 The API and game are separate Docker images. `Dockerfile.api` has no game
 bundle; `Dockerfile.game` has no server code or database. Caddy is the only
 public listener, so both game variants still use one origin. The custom game
-uses `/api` and `/ws`; the legacy Firebase game uses Firestore and only calls
+uses `/api` and `/ws`; the AI Studio Firebase game uses Firestore and only calls
 `/api` for NPC dialogue.
 
 **The current custom game is Firebase-free.** No Firestore, no RTDB, no Firebase
@@ -85,7 +85,7 @@ Both the instance and the data volume have `prevent_destroy`.
 
 ### Deployment pipeline
 
-- GitHub Actions workflow `.github/workflows/deploy.yml` builds the ARM64 API image and the selected game image (current custom, vendored legacy Firebase, or configured prebuilt), pushes the applicable image(s) to GHCR,
+- GitHub Actions workflow `.github/workflows/deploy.yml` builds the ARM64 API image and the selected game image (current custom, vendored AI Studio Firebase, or configured prebuilt), pushes the applicable image(s) to GHCR,
   applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
 - Push-triggered deploys are working again (verified by runs `46485448113`,
   `46322938342`, `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
@@ -104,7 +104,7 @@ Both the instance and the data volume have `prevent_destroy`.
 
 - `Dockerfile.api` contains the Bun/Express backend only.
 - `Dockerfile.game` builds the current Vite app and serves it from nginx only.
-- `Dockerfile.game.firebase` builds the vendored legacy Firebase game.
+- `Dockerfile.game.firebase` builds the vendored AI Studio game.
 - `infra/deploy-stack.sh` starts `ntnu-campus-api` on `127.0.0.1:3001` and
   `ntnu-campus-game` on `127.0.0.1:3000`, writes the Caddy route split, and
   rolls back both containers together if startup or health checks fail.
@@ -129,16 +129,16 @@ Both the instance and the data volume have `prevent_destroy`.
   `46486679208` replaced the game with the current `-game` image and reported
   `API unchanged`.
 - `config/game-backend.json` is the single backend switch. `custom` builds the
-  current game against `/api`; `firebase` builds the vendored legacy Firebase
+  current game against `/api`; `firebase` builds the vendored AI Studio Firebase
   game in `firebase-game/` (or uses `firebaseImage` if set). The API stays
   deployed either way, so switching back is safe. In Firebase mode Caddy leaves
-  `/ws` unproxied so the old game falls back to Firestore.
+  `/ws` unproxied; the AI Studio game uses Firestore and calls only `/api` for health/NPC.
 - Production runs `46487924432` and `46488833909` verified the `custom` config
-  path. Run `46511877078` switched production to `backend: firebase`, built the
-  vendored legacy Firebase game, and passed public health. Browser testing hit
-  Firestore reads/writes with 200 responses; `/ws` returns 404 and is not
-  proxied. Google sign-in is enabled in the old Firebase project; email/password
-  sign-in is disabled there.
+  path. Run `46537802415` deployed the vendored AI Studio Firebase game. Browser
+  testing entered Free Mode with Firestore reads/writes and `/api/health` both
+  returning 200; `/ws` returns 404 and is not proxied. Google sign-in is enabled
+  in the AI Studio Firebase project; email/password sign-in is disabled there.
+  The Google popup opened for the AI Studio project.
 - Run `46516276115` fixed the HUD/auth issue: Play Mode no longer auto-requests
   pointer lock, so the Sign In button is clickable. Production test opened the
   auth modal and the Google popup reached `accounts.google.com`. Full OAuth
@@ -250,8 +250,8 @@ Verified in headless Chromium against a fresh local server:
 | Split stack backup | run `46486266547` green; uploaded to OCI Object Storage |
 | Game-only deploy | run `46486679208` green; only `ntnu-campus-game` replaced |
 | Config-selected custom deploy | runs `46487924432`, `46488833909` green; `backend: custom` built and deployed both images |
-| Firebase mode deploy | run `46511877078` green; vendored legacy Firebase game built and deployed |
-| Firebase production browser | Play Mode entered, Firestore 200 reads/writes, no `/ws` socket, no console errors |
+| AI Studio game deploy | run `46537802415` green; AI Studio Firebase game built and deployed |
+| AI Studio production browser | Free Mode entered, Firestore 200 reads/writes, `/api/health` 200, no `/ws` socket, no console errors |
 | VM monitor deploy | run `46523355707` green; hub UI 200, first user login 200, agent system `up` |
 | VM monitor metrics | CPU ~4.5%, memory ~6.9%, disk 17.3%, load, network, uptime visible in Beszel |
 | Admin monitor button | `VM Monitor` link built into both admin panels; opens `https://<host>:9443/` |

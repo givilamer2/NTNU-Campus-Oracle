@@ -1,6 +1,6 @@
 # Oracle Cloud GitOps deployment
 
-After the one-time setup below, every push to `main` type-checks and builds the app, publishes a private ARM64 API image and the selected game image (current custom build, vendored legacy Firebase build, or configured prebuilt Firebase image) to GHCR, applies Terraform, and rolls them out to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
+After the one-time setup below, every push to `main` type-checks and builds the app, publishes a private ARM64 API image and the selected game image (current custom build, vendored AI Studio Firebase build, or configured prebuilt Firebase image) to GHCR, applies Terraform, and rolls them out to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
 
 ## What this provisions
 
@@ -173,7 +173,7 @@ The runtime is intentionally split:
 | --- | --- | --- | --- |
 | API | `Dockerfile.api` | Bun/Express, auth, SQLite, WebSocket relay, admin, backups | `/api/*` and `/ws*` through Caddy |
 | Game | `Dockerfile.game` | Current static Vite build served by nginx | Everything else through Caddy |
-| Legacy Firebase game | `Dockerfile.game.firebase` | Vendored old Firebase build from `firebase-game/` | Everything else through Caddy when `backend: firebase` |
+| AI Studio Firebase game | `Dockerfile.game.firebase` | Vendored AI Studio build from `firebase-game/` | Everything else through Caddy when `backend: firebase` |
 
 The API image has no game bundle and runs with `SERVE_GAME=0`; the game image has no server code or database. The API is on `127.0.0.1:3001`; the game is on `127.0.0.1:3000`. Caddy is the only public listener. `infra/deploy-stack.sh` deploys the pair and owns the Caddy route split; it preserves the data volume and rolls both containers back together if startup or health checks fail.
 
@@ -222,8 +222,8 @@ deploy reads it:
 
 - `"backend": "custom"` builds the current game from `Dockerfile.game`; it
   talks to the custom API at `/api` and `/ws`.
-- `"backend": "firebase"` builds the vendored legacy Firebase game from
-  `firebase-game/` using `Dockerfile.game.firebase`. It talks to the old
+- `"backend": "firebase"` builds the vendored AI Studio game from
+  `firebase-game/` using `Dockerfile.game.firebase`. It talks to the AI Studio
   Firebase project directly. The API container is still deployed and remains at
   `/api`, so switching back is non-destructive.
 - If `firebaseImage` is non-empty, the deploy uses that prebuilt image instead
@@ -240,16 +240,19 @@ game contract (port 80 and SPA fallback at `/`), with a full-commit tag:
 ```
 
 Commit that one-line backend change and run the normal deploy. In Firebase mode
-Caddy does not proxy `/ws` to the custom API; the legacy Firebase build is
-compiled with `VITE_FIREBASE_ONLY=1` and uses Firestore. If the Firebase image is
+Caddy does not proxy `/ws` to the custom API; the AI Studio build is compiled
+with `VITE_FIREBASE_ONLY=1` and uses Firestore. If the Firebase image is
 in another GHCR package, grant this repository's Actions token read access to
 that package.
 
-The vendored legacy game is a snapshot of `givilamer2/NTNU-Campus` at
-`5b931b036d34e8b61e36940894a8d3b5cfec3b08`. Its Firebase project is
-`total-ridge-n0z9n` and its Firestore guest reads/writes were verified. Google
-sign-in is enabled on that project; email/password sign-in is disabled. Firebase
-accounts are separate from the custom SQLite accounts.
+The vendored game is a snapshot of `givilamer2/ntnu-campus-ai-studio` at
+`47424a60bb0f89e4f3bcc3cdaaa90ffecc7e924e`. Its Firebase project is
+`gen-lang-client-0029156855`, Firestore database
+`ai-studio-ntnulesundcampus-97b83679-ef01-4fda-9a1b-3156d6f079ea`. Firestore
+guest reads/writes, the custom `/api` NPC/health calls, and the Google auth
+popup were verified. Password sign-in is disabled on that project; Google
+sign-in is enabled. Firebase accounts are separate from the custom SQLite
+accounts.
 
 For a local two-container run with a Caddy proxy:
 
@@ -269,7 +272,7 @@ The game contract is deliberately small:
 - optionally serve `GET /healthz`; the current game image returns `ok`;
 - leave `/api` and `/ws` to the proxy.
 
-An AI Studio export that uses Firebase can replace the current game without changing the API. Build that export into an nginx image using the same runtime pattern as `Dockerfile.game` and `infra/game/nginx.conf`, publish it under the `-game` tag, then deploy only that image:
+The current AI Studio export is already vendored under `firebase-game/`. To use a newer AI Studio build, publish it as an nginx image under the `-game` tag and set `firebaseImage`, or re-vendor `firebase-game/` and let the normal deploy rebuild it:
 
 ```bash
 gh workflow run deploy-game.yml --ref main \

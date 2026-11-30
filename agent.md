@@ -68,7 +68,7 @@ Caddy (:443, automatic TLS)
   │   /ws* (firebase)   ►  no proxy; game returns 404
   ├── everything else ──►  game container (:3000, nginx)
   │                           ├── custom: Vite build in src/
-  │                           └── firebase: legacy snapshot in firebase-game/
+  │                           └── firebase: AI Studio snapshot in firebase-game/
   └── https://<domain>:9443 ─►  Beszel hub (:8090, built-in login) ─► agent
 ```
 
@@ -99,7 +99,7 @@ Agents repeatedly get these wrong because old docs and file names are misleading
 
 - **Firebase is gone from the current custom game.** No Firestore, no RTDB, no
   Firebase Auth. `src/firebase.ts` is a 20-line compatibility shim. A vendored
-  legacy Firebase game lives in `firebase-game/` and is selected through
+  AI Studio Firebase game lives in `firebase-game/` and is selected through
   `config/game-backend.json`; it has its own `firebase` dependency. Never add
   Firebase to the API image.
 - **Nakama is NOT deployed and is not required.** The native
@@ -127,7 +127,7 @@ gh workflow run deploy.yml --ref main -f audit_only=true
 ```
 
 The workflow builds the ARM64 API image and the selected game image (current
-custom, vendored legacy Firebase, or a configured prebuilt Firebase image),
+custom, vendored AI Studio Firebase, or a configured prebuilt Firebase image),
 pushes the applicable image(s) to GHCR,
 applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
 A failed health check rolls the pair back automatically. `Dockerfile.api`
@@ -263,8 +263,8 @@ See [work.md](./work.md) for the full list.
 2. Keep the native relay and its client consumer healthy; re-run the load test
    after significant realtime changes.
 3. Import old Firebase player profiles if the exported data is recovered.
-4. When the AI Studio game is ready, replace only the `-game` image; keep the
-   API image and SQLite data unchanged.
+4. When a newer AI Studio build is ready, re-vendor `firebase-game/` or set
+   `firebaseImage`; keep the API image and SQLite data unchanged.
 
 ---
 
