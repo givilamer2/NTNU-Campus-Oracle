@@ -3,7 +3,7 @@ name: Deploy to Oracle Cloud
 on:
   push:
     branches:
-      - deploy
+      - main
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:

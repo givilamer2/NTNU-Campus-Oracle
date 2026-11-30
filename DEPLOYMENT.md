@@ -1,6 +1,6 @@
 # Oracle Cloud GitOps deployment
 
-After the one-time setup below, every push to `deploy` type-checks and builds the app, publishes a private ARM64 container image to GHCR, applies Terraform, and rolls out that exact image to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
+After the one-time setup below, every push to `main` type-checks and builds the app, publishes a private ARM64 container image to GHCR, applies Terraform, and rolls out that exact image to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
 
 ## What this provisions
 
@@ -86,7 +86,7 @@ Two layers protect the SQLite database:
    existing `OCI_STATE_BUCKET`, under the `ntnu-campus-backups/` prefix.
 
 ```bash
-gh workflow run deploy.yml --ref deploy -f backup_only=true
+gh workflow run deploy.yml --ref main -f backup_only=true
 ```
 
 Admins can also create a snapshot from the Admin Control Center's
@@ -107,7 +107,7 @@ browser; links are logged server-side instead.
 
 ## Deploy and operate
 
-Push a change to `deploy`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes a `linux/arm64` image tagged with the commit SHA, applies Terraform, pulls the image on the VM, replaces the running container, and checks `/api/health`. On health-check failure it restores the prior image when available.
+Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes a `linux/arm64` image tagged with the commit SHA, applies Terraform, pulls the image on the VM, replaces the running container, and checks `/api/health`. On health-check failure it restores the prior image when available.
 
 Useful VM commands:
 

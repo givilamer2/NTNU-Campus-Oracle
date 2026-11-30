@@ -9,9 +9,9 @@ Everything an agent needs before touching this repository. Read this first, then
 
 These come from the repository owner and are not negotiable.
 
-1. **`deploy` is the only branch and the repository default.** Work on
-   `deploy`; do not create a `main` branch unless the owner explicitly asks for
-   a branch migration.
+1. **`main` is the deployment/default branch. `feature-branch` is the working
+   branch.** Develop on `feature-branch`, then merge into `main` to deploy. Do
+   not recreate the old `deploy` branch.
 2. **Never ask for secrets in chat.** No API keys, tokens, private keys, or
    passwords pasted into a conversation. Configure them through the GitHub
    Actions secrets UI or the provider's own console.
@@ -33,9 +33,9 @@ These come from the repository owner and are not negotiable.
 A 3D isometric campus-life game for NTNU Ålesund, built with React + Three.js,
 deployed to a single Oracle Cloud Always Free ARM VM.
 
-- **Repository:** `givilamer2/NTU-Campus-Oracle`
+- **Repository:** `givilamer2/NTNU-Campus-Oracle`
 - **Live:** https://ntnucampus.duckdns.org
-- **Branch:** `deploy` (default branch)
+- **Branch:** `main` (deployment/default) · `feature-branch` (working)
 - **VM:** OCI `VM.Standard.A1.Flex`, 2 OCPU / 12 GB, `158.101.204.31`,
   eu-amsterdam-1
 
@@ -100,11 +100,11 @@ Agents repeatedly get these wrong because old docs and file names are misleading
 
 ## Deployment
 
-Push-triggered deploys work again; `gh workflow run deploy.yml --ref deploy` is
+Push-triggered deploys work again; `gh workflow run deploy.yml --ref main` is
 also supported. Read-only Always Free audit:
 
 ```bash
-gh workflow run deploy.yml --ref deploy -f audit_only=true
+gh workflow run deploy.yml --ref main -f audit_only=true
 ```
 
 The workflow builds an ARM64 image, pushes to GHCR, applies Terraform, updates
@@ -114,12 +114,12 @@ back to the previous image automatically.
 Backups:
 
 ```bash
-gh workflow run deploy.yml --ref deploy -f backup_only=true
+gh workflow run deploy.yml --ref main -f backup_only=true
 ```
 
 The `backup` job also runs on the daily schedule (02:17 UTC), creates a SQLite
 snapshot, copies it off the VM, and uploads it to OCI Object Storage. The
-repository default branch is `deploy`, so GitHub schedules this workflow from
+repository default branch is `main`, so GitHub schedules this workflow from
 the correct branch. The server's own daily local snapshots remain active too.
 
 ### Data safety
@@ -196,7 +196,7 @@ curl -s https://ntnucampus.duckdns.org/api/health
 | Editing `cloud-init.yaml.tftpl` | Forces instance replacement; blocked by `prevent_destroy` |
 | `bun install --frozen-lockfile` after changing deps | Fails; regenerate `bun.lock` with `bun install` |
 | Adding a file under `server/` | Must also be copied in the Dockerfile runtime stage |
-| Assuming push-to-deploy works | It does not; dispatch manually |
+| Assuming push-to-deploy is broken | Pushes to `main` deploy; manual dispatch is also available |
 | Trusting `DEPLOYMENT.md` history | It described Firebase long after the migration; keep docs current |
 | Running `bun test` | Use `bun run test` (tsx test harness) |
 | Editing server code while `bun run dev` is running | `tsx server.ts` does not watch; restart the dev server |
