@@ -164,6 +164,8 @@ Verified in headless Chromium against a fresh local server:
 | Production Bun smoke test | health, index, NPC fallback, backup CLI |
 | Terraform validate | infrastructure unchanged; not re-run in this pass |
 | 250 synthetic players | 0 failures, ~2.4k messages/s, ~42% CPU |
+| On-demand OCI backup | succeeded, uploaded `ntnu-campus-backups/campus-20261130T042742Z.sqlite` |
+| Production HTTPS smoke test | title page loads with no console errors |
 | Browser UI end-to-end | verified locally |
 | Real Google/Apple provider round trip | not tested — no credentials configured |
 
