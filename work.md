@@ -80,7 +80,7 @@ Both the instance and the data volume have `prevent_destroy`.
 
 ### Deployment pipeline
 
-- GitHub Actions workflow `.github/workflows/deploy.yml` builds separate ARM64 API and game images, pushes both to GHCR,
+- GitHub Actions workflow `.github/workflows/deploy.yml` builds the ARM64 API image and either the current game image or the configured prebuilt Firebase image, pushes the applicable image(s) to GHCR,
   applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
 - Push-triggered deploys are working again (verified by runs `46485448113`,
   `46322938342`, `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
@@ -112,6 +112,9 @@ Both the instance and the data volume have `prevent_destroy`.
   container, leaving the API and data volume untouched. Production run
   `46486679208` replaced the game with the current `-game` image and reported
   `API unchanged`.
+- `config/game-backend.json` is the single backend switch. `custom` builds the
+  current game against `/api`; `firebase` deploys a prebuilt AI Studio/Firebase
+  game image. The API stays deployed either way, so switching back is safe.
 - Browser smoke test against production opened `wss://ntnucampus.duckdns.org/ws`
   and entered Play Mode with no page or console errors.
 - Backup run `46486266547` succeeded against the renamed `ntnu-campus-api`

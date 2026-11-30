@@ -308,13 +308,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and publish ARM64 images
+      - name: Build API and select game image
         id: images
         run: |
           set -euo pipefail
           image_base="ghcr.io/${GITHUB_REPOSITORY,,}"
           api_ref="${image_base}:${GITHUB_SHA}-api"
-          game_ref="${image_base}:${GITHUB_SHA}-game"
+          backend="$(jq -r '.backend // empty' config/game-backend.json)"
+          if [ "$backend" != "custom" ] && [ "$backend" != "firebase" ]; then
+            echo "::error::config/game-backend.json backend must be 'custom' or 'firebase'."
+            exit 1
+          fi
+
           docker buildx build \
             --platform linux/arm64 \
             --file Dockerfile.api \
@@ -322,13 +327,25 @@ jobs:
             --cache-to type=gha,mode=max,scope=api \
             --tag "$api_ref" \
             --push .
-          docker buildx build \
-            --platform linux/arm64 \
-            --file Dockerfile.game \
-            --cache-from type=gha,scope=game \
-            --cache-to type=gha,mode=max,scope=game \
-            --tag "$game_ref" \
-            --push .
+
+          if [ "$backend" = "custom" ]; then
+            game_ref="${image_base}:${GITHUB_SHA}-game"
+            docker buildx build \
+              --platform linux/arm64 \
+              --file Dockerfile.game \
+              --cache-from type=gha,scope=game \
+              --cache-to type=gha,mode=max,scope=game \
+              --tag "$game_ref" \
+              --push .
+          else
+            game_ref="$(jq -r '.firebaseImage // empty' config/game-backend.json)"
+            if [[ ! "$game_ref" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+:[a-f0-9]{40}-game$ ]]; then
+              echo "::error::Set config/game-backend.json firebaseImage to an immutable ghcr.io/owner/repository:<full-commit-sha>-game image."
+              exit 1
+            fi
+            echo "Using prebuilt Firebase game image: $game_ref"
+          fi
+
           echo "api_ref=$api_ref" >> "$GITHUB_OUTPUT"
           echo "game_ref=$game_ref" >> "$GITHUB_OUTPUT"
 

@@ -1,6 +1,6 @@
 # Oracle Cloud GitOps deployment
 
-After the one-time setup below, every push to `main` type-checks and builds the app, publishes separate private ARM64 API and game images to GHCR, applies Terraform, and rolls them out to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
+After the one-time setup below, every push to `main` type-checks and builds the app, publishes a private ARM64 API image (and either the current game image or a configured prebuilt Firebase game image) to GHCR, applies Terraform, and rolls them out to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
 
 ## What this provisions
 
@@ -122,7 +122,7 @@ browser; links are logged server-side instead.
 
 ## Deploy and operate
 
-Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes two `linux/arm64` images tagged with the commit SHA (`-api` and `-game`), applies Terraform, pulls both images on the VM, replaces both containers, writes the Caddy route split, and checks the API, game health endpoint, and public HTTPS. On health-check failure it restores the prior API/game pair (or the previous single-container image during the first migration).
+Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes the API image and either the current game image or the configured Firebase image, applies Terraform, pulls both images on the VM, replaces both containers, writes the Caddy route split, and checks the API, game health endpoint, and public HTTPS. On health-check failure it restores the prior API/game pair (or the previous single-container image during the first migration).
 
 Useful VM commands:
 
@@ -153,6 +153,49 @@ The runtime is intentionally split:
 | Game | `Dockerfile.game` | Static Vite build served by nginx | Everything else through Caddy |
 
 The API image has no game bundle and runs with `SERVE_GAME=0`; the game image has no server code or database. The API is on `127.0.0.1:3001`; the game is on `127.0.0.1:3000`. Caddy is the only public listener. `infra/deploy-stack.sh` deploys the pair and owns the Caddy route split; it preserves the data volume and rolls both containers back together if startup or health checks fail.
+
+### Switching between the custom backend and Firebase
+
+The backend choice lives in one deployment config file:
+
+```json
+{
+  "backend": "custom",
+  "firebaseImage": ""
+}
+```
+
+`config/game-backend.json` is the only place to change this. The normal `main`
+deploy reads it:
+
+- `"backend": "custom"` builds the current game from `Dockerfile.game`; it
+  talks to the custom API at `/api` and `/ws`.
+- `"backend": "firebase"` deploys the prebuilt Firebase game image named by
+  `firebaseImage`; that image talks to Firebase directly. The API container is
+  still deployed and remains at `/api`, so switching back is non-destructive.
+
+The Firebase image must be immutable and follow the game contract (port 80,
+SPA fallback, `/healthz`), with a full-commit tag:
+
+```json
+{
+  "backend": "firebase",
+  "firebaseImage": "ghcr.io/OWNER/REPOSITORY:<full-commit-sha>-game"
+}
+```
+
+Commit that one-line backend change and run the normal deploy, or deploy only
+the game image:
+
+```bash
+gh workflow run deploy-game.yml --ref main \
+  -f game_image=ghcr.io/OWNER/REPOSITORY:<full-commit-sha>-game
+```
+
+This switches the whole game bundle. The current custom game does not contain a
+Firebase data adapter; the Firebase variant is the separate AI Studio game
+image. If the Firebase image is in another GHCR package, grant this repository's
+Actions token read access to that package.
 
 For a local two-container run with a Caddy proxy:
 
