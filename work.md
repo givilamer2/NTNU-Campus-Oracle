@@ -40,9 +40,10 @@ Caddy (:443, automatic TLS)
   │                                           (50 GB OCI block volume)
   ├── /ws* (custom) ───►  API :3001  scoped doc:change + player relay
   │   /ws* (firebase) ─►  no proxy; game returns 404
-  └── everything else ──►  game container (:3000, nginx)
-                              ├── custom: Vite build in src/
-                              └── firebase: legacy snapshot in firebase-game/
+  ├── everything else ──►  game container (:3000, nginx)
+  │                           ├── custom: Vite build in src/
+  │                           └── firebase: legacy snapshot in firebase-game/
+  └── https://<domain>:9443 ─►  Glances monitor (:61208, basic auth)
 ```
 
 The API and game are separate Docker images. `Dockerfile.api` has no game
@@ -73,6 +74,7 @@ dependency.
 | Data volume | 50 GB, `/dev/oracleoci/oraclevdb` → `/var/lib/ntnu-campus` |
 | Terraform state | OCI bucket `ntnu-campus-tfstate` |
 | Backups | Daily local snapshots + on-demand deploy-workflow backup → OCI Object Storage |
+| VM monitor | Glances `4.5.9` on `127.0.0.1:61208`, Caddy basic-auth `:9443` |
 | Always Free usage | 2/4 OCPU, 50/200 GB storage — within limits |
 
 Both the instance and the data volume have `prevent_destroy`.
@@ -110,6 +112,11 @@ Both the instance and the data volume have `prevent_destroy`.
 - The game contract is port 80 and SPA fallback at `/`; `/healthz` is optional.
   An AI Studio build that uses Firebase can replace the game image without
   changing the API.
+- A Glances container provides CPU, memory, disk, network, and Docker container
+  stats at `https://<domain>:9443/`, protected by Caddy basic auth. The admin
+  panel in both game builds has a **VM Monitor** button. Credentials live in
+  the git-ignored local `.monitor-credentials` file and the GitHub
+  `MONITOR_PASSWORD` secret.
 - Production run `46485448113` deployed both images and exposed `127.0.0.1:3001`
   (API) and `127.0.0.1:3000` (game). Public `/api/health` is served by Express,
   `/` by nginx, and `/healthz` returns `ok`.
@@ -231,7 +238,7 @@ Verified in headless Chromium against a fresh local server:
 | `bun run test` | 41/41 pass |
 | `bun run build` (`vite build`) | succeeds |
 | Production Bun smoke test | health, index, NPC fallback, backup CLI |
-| Terraform validate | infrastructure unchanged; not re-run in this pass |
+| Terraform apply | security list adds port 9443; instance and data volume unchanged |
 | 250 synthetic players | 0 failures, ~2.4k messages/s, ~42% CPU |
 | On-demand OCI backup | succeeded; verified again from `NTNU-Campus-Oracle` via Google Secret Manager |
 | New-repo CI/CD | audit, backup, and full deploy all green from `main` |
@@ -241,6 +248,9 @@ Verified in headless Chromium against a fresh local server:
 | Config-selected custom deploy | runs `46487924432`, `46488833909` green; `backend: custom` built and deployed both images |
 | Firebase mode deploy | run `46511877078` green; vendored legacy Firebase game built and deployed |
 | Firebase production browser | Play Mode entered, Firestore 200 reads/writes, no `/ws` socket, no console errors |
+| VM monitor deploy | run `46518355494` green; Glances `:9443` returns 401 anonymous / 200 authenticated |
+| VM monitor metrics | CPU/MEM/disk/network and Docker container stats visible; Glances container ~91 MB |
+| Admin monitor button | `VM Monitor` link built into both admin panels; opens `https://<host>:9443/` |
 | Auth HUD / Google popup | run `46516276115` green; pointer unlocked on entry, Sign In modal opened, Google popup reached accounts.google.com |
 | Production HTTPS smoke test | title page loads, Play Mode opens `wss://.../ws`, no console errors |
 | Browser UI end-to-end | verified locally |
