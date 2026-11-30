@@ -20,12 +20,16 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 
 - [x] Game live at https://ntnucampus.duckdns.org — HTTP 200, valid TLS
 - [x] Oracle VM provisioned (2 OCPU / 12 GB A1, eu-amsterdam-1, `158.101.204.31`)
-- [x] CI/CD: ARM64 build → GHCR → Terraform → DuckDNS → SSH deploy → HTTPS verify
+- [x] CI/CD: ARM64 API + game builds → GHCR → Terraform → DuckDNS → SSH deploy → HTTPS verify
+- [x] API and game are separate Docker images behind Caddy
+      (`/api/*` + `/ws*` → API :3001, everything else → game :3000)
+- [x] Split deployment verified in production: run `46485448113`
+- [x] Backup verified against the renamed API container: run `46486266547`
 - [x] Public HTTPS unblocked (VM iptables was rejecting 80/443)
 - [x] Always Free audit job — within limits (2/4 OCPU, 50/200 GB storage)
 - [x] Persistent 50 GB data volume, verified to survive redeploys
 - [x] Automatic rollback to the previous image on failed health check
-- [x] Push-triggered deploys verified working (runs 46322938342 and earlier)
+- [x] Push-triggered deploys verified working (run 46485448113 and earlier)
 - [x] Scheduled + on-demand off-site SQLite backup job (`deploy.yml`) — verified upload to OCI Object Storage
 
 ### Backend

@@ -80,8 +80,8 @@ Both the instance and the data volume have `prevent_destroy`.
 
 - GitHub Actions workflow `.github/workflows/deploy.yml` builds separate ARM64 API and game images, pushes both to GHCR,
   applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
-- Push-triggered deploys are working again (verified by runs `46322938342`,
-  `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
+- Push-triggered deploys are working again (verified by runs `46485448113`,
+  `46322938342`, `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
 - Read-only Always Free audit: `gh workflow run deploy.yml --ref main -f audit_only=true`.
 - The deploy workflow's `backup` job runs daily at 02:17 UTC and on demand. It
   creates a consistent SQLite backup inside the container, copies it off the
@@ -101,6 +101,13 @@ Both the instance and the data volume have `prevent_destroy`.
   on `http://localhost:8080`.
 - The game contract is port 80, SPA fallback, and `GET /healthz`; an AI Studio
   build that uses Firebase can replace the game image without changing the API.
+- Production run `46485448113` deployed both images and exposed `127.0.0.1:3001`
+  (API) and `127.0.0.1:3000` (game). Public `/api/health` is served by Express,
+  `/` by nginx, and `/healthz` returns `ok`.
+- Browser smoke test against production opened `wss://ntnucampus.duckdns.org/ws`
+  and entered Play Mode with no page or console errors.
+- Backup run `46486266547` succeeded against the renamed `ntnu-campus-api`
+  container and uploaded to OCI Object Storage.
 
 ### Blockers found and fixed
 
@@ -198,7 +205,9 @@ Verified in headless Chromium against a fresh local server:
 | 250 synthetic players | 0 failures, ~2.4k messages/s, ~42% CPU |
 | On-demand OCI backup | succeeded; verified again from `NTNU-Campus-Oracle` via Google Secret Manager |
 | New-repo CI/CD | audit, backup, and full deploy all green from `main` |
-| Production HTTPS smoke test | title page loads with no console errors |
+| Split API/game deploy (`1466fba`) | run `46485448113` green; API/Express on 3001, game/nginx on 3000 |
+| Split stack backup | run `46486266547` green; uploaded to OCI Object Storage |
+| Production HTTPS smoke test | title page loads, Play Mode opens `wss://.../ws`, no console errors |
 | Browser UI end-to-end | verified locally |
 | Real Google/Apple provider round trip | not tested — no credentials configured |
 
