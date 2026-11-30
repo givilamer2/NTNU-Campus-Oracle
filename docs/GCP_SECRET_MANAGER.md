@@ -1,5 +1,9 @@
 # Google Secret Manager setup
 
+> This is already configured for this repository in Google Cloud project
+> `mobile-app-dev-515016` (display name “NTNU Campus Oracle”). Keep this page
+> for recreation, rotation, or migration.
+
 The deploy workflow reads these secrets from Google Secret Manager:
 
 - `ntnu-oci-private-key`

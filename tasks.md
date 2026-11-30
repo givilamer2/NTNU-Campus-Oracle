@@ -9,6 +9,13 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 
 ## Done and working
 
+### Repository and CI/CD
+
+- [x] Moved to `givilamer2/NTNU-Campus-Oracle`
+- [x] `main` is the deployment/default branch; `feature-branch` is the working branch
+- [x] Deployment secrets moved to Google Secret Manager with Workload Identity Federation
+- [x] Verified green: audit, backup upload, and full production deploy from the new repo
+
 ### Deployment
 
 - [x] Game live at https://ntnucampus.duckdns.org — HTTP 200, valid TLS

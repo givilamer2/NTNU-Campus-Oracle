@@ -68,7 +68,7 @@ Caddy (:443, automatic TLS)  ──►  Bun + Express container (:3000)
 | Rate limits | `server/rate-limit.ts` |
 | Email | `server/mailer.ts` — Resend/SMTP, dev links outside production |
 | Backups | `server/backups.ts`, `server/backup-cli.ts` |
-| Deployment secrets | Google Secret Manager, fetched via GitHub OIDC Workload Identity Federation |
+| Deployment secrets | Google Secret Manager project `mobile-app-dev-515016`, fetched via GitHub OIDC Workload Identity Federation |
 | Optional Google OAuth | `server/google-oauth.ts` |
 | Optional Apple OAuth | `server/apple-oauth.ts` |
 | OIDC verification | `server/oidc.ts` |
