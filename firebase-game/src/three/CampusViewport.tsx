@@ -262,28 +262,14 @@ export const CampusViewport: React.FC<CampusViewportProps> = ({
 
   useEffect(() => {
     pointerCaptureWantedRef.current = pointerCaptureWanted;
+    // Do not request pointer lock automatically when Play Mode starts. The
+    // browser would route every click to the canvas and make the HUD (including
+    // Sign In) unreachable. Lock on the first canvas click instead.
     if ((!pointerCaptureWanted || !playModeActive || !isPlaying) && document.pointerLockElement) {
       try {
         document.exitPointerLock?.();
       } catch {
         // ignore
-      }
-      return;
-    }
-    if (
-      pointerCaptureWanted &&
-      playModeActive &&
-      isPlaying &&
-      !modalOpen &&
-      canvasElRef.current &&
-      document.pointerLockElement !== canvasElRef.current &&
-      canvasElRef.current.requestPointerLock
-    ) {
-      try {
-        const res = canvasElRef.current.requestPointerLock() as unknown as Promise<void> | undefined;
-        if (res && typeof res.catch === 'function') res.catch(() => {});
-      } catch {
-        // ignore user-gesture restrictions
       }
     }
   }, [pointerCaptureWanted, playModeActive, isPlaying, modalOpen]);
