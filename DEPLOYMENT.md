@@ -7,7 +7,7 @@ After the one-time setup below, every push to `main` type-checks and builds the 
 - One Ubuntu 24.04 ARM VM (`VM.Standard.A1.Flex`, 2 OCPUs, 12 GB RAM, 50 GB boot volume).
 - A VCN, public subnet, internet gateway, and ingress rules for SSH, HTTP, and HTTPS.
 - Docker Engine, Caddy HTTPS reverse proxy, an API container, and a separate static game container.
-- Caddy routes `/api/*` and `/ws*` to the API, and everything else to the game container.
+- Caddy routes `/api/*` to the API, `/ws*` to the API in custom mode, and everything else to the game container.
 - Immutable API and game image tags based on the commit SHA, with rollback to the previous pair if the health check fails.
 - A replaceable API container backed by a dedicated 50 GB data volume. Shared game state lives in SQLite on that volume (`/var/lib/ntnu-campus/db/campus.sqlite`), so it survives container replacement and redeploys.
 
@@ -150,7 +150,8 @@ The runtime is intentionally split:
 | Image | Built from | Contains | Public entry |
 | --- | --- | --- | --- |
 | API | `Dockerfile.api` | Bun/Express, auth, SQLite, WebSocket relay, admin, backups | `/api/*` and `/ws*` through Caddy |
-| Game | `Dockerfile.game` | Static Vite build served by nginx | Everything else through Caddy |
+| Game | `Dockerfile.game` | Current static Vite build served by nginx | Everything else through Caddy |
+| Legacy Firebase game | `Dockerfile.game.firebase` | Vendored old Firebase build from `firebase-game/` | Everything else through Caddy when `backend: firebase` |
 
 The API image has no game bundle and runs with `SERVE_GAME=0`; the game image has no server code or database. The API is on `127.0.0.1:3001`; the game is on `127.0.0.1:3000`. Caddy is the only public listener. `infra/deploy-stack.sh` deploys the pair and owns the Caddy route split; it preserves the data volume and rolls both containers back together if startup or health checks fail.
 
@@ -170,12 +171,15 @@ deploy reads it:
 
 - `"backend": "custom"` builds the current game from `Dockerfile.game`; it
   talks to the custom API at `/api` and `/ws`.
-- `"backend": "firebase"` deploys the prebuilt Firebase game image named by
-  `firebaseImage`; that image talks to Firebase directly. The API container is
-  still deployed and remains at `/api`, so switching back is non-destructive.
+- `"backend": "firebase"` builds the vendored legacy Firebase game from
+  `firebase-game/` using `Dockerfile.game.firebase`. It talks to the old
+  Firebase project directly. The API container is still deployed and remains at
+  `/api`, so switching back is non-destructive.
+- If `firebaseImage` is non-empty, the deploy uses that prebuilt image instead
+  of building the vendored snapshot. This is the hook for the AI Studio build.
 
-The Firebase image must be immutable, ARM64, and follow the game contract (port
-80 and SPA fallback at `/`), with a full-commit tag:
+The `firebaseImage` value, when used, must be immutable, ARM64, and follow the
+game contract (port 80 and SPA fallback at `/`), with a full-commit tag:
 
 ```json
 {
@@ -184,18 +188,17 @@ The Firebase image must be immutable, ARM64, and follow the game contract (port
 }
 ```
 
-Commit that one-line backend change and run the normal deploy, or deploy only
-the game image:
+Commit that one-line backend change and run the normal deploy. In Firebase mode
+Caddy does not proxy `/ws` to the custom API; the legacy Firebase build is
+compiled with `VITE_FIREBASE_ONLY=1` and uses Firestore. If the Firebase image is
+in another GHCR package, grant this repository's Actions token read access to
+that package.
 
-```bash
-gh workflow run deploy-game.yml --ref main \
-  -f game_image=ghcr.io/OWNER/REPOSITORY:<full-commit-sha>-game
-```
-
-This switches the whole game bundle. The current custom game does not contain a
-Firebase data adapter; the Firebase variant is the separate AI Studio game
-image. If the Firebase image is in another GHCR package, grant this repository's
-Actions token read access to that package.
+The vendored legacy game is a snapshot of `givilamer2/NTNU-Campus` at
+`5b931b036d34e8b61e36940894a8d3b5cfec3b08`. Its Firebase project is
+`total-ridge-n0z9n` and its Firestore guest reads/writes were verified. Google
+sign-in is enabled on that project; email/password sign-in is disabled. Firebase
+accounts are separate from the custom SQLite accounts.
 
 For a local two-container run with a Caddy proxy:
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-api_image="${1:?Usage: deploy-stack.sh API_IMAGE GAME_IMAGE DOMAIN}"
-game_image="${2:?Usage: deploy-stack.sh API_IMAGE GAME_IMAGE DOMAIN}"
-domain="${3:?Usage: deploy-stack.sh API_IMAGE GAME_IMAGE DOMAIN}"
+api_image="${1:?Usage: deploy-stack.sh API_IMAGE GAME_IMAGE GAME_BACKEND DOMAIN}"
+game_image="${2:?Usage: deploy-stack.sh API_IMAGE GAME_IMAGE GAME_BACKEND DOMAIN}"
+game_backend="${3:?Usage: deploy-stack.sh API_IMAGE GAME_IMAGE GAME_BACKEND DOMAIN}"
+domain="${4:?Usage: deploy-stack.sh API_IMAGE GAME_IMAGE GAME_BACKEND DOMAIN}"
 
 if [[ ! "$api_image" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+:[a-f0-9]{40}-api$ ]]; then
   echo "Expected API image ghcr.io/owner/repository:<full-commit-sha>-api." >&2
@@ -11,6 +12,10 @@ if [[ ! "$api_image" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+:[a-f0-9]{40}-api$ ]]
 fi
 if [[ ! "$game_image" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+:[a-f0-9]{40}-game$ ]]; then
   echo "Expected game image ghcr.io/owner/repository:<full-commit-sha>-game." >&2
+  exit 1
+fi
+if [ "$game_backend" != "custom" ] && [ "$game_backend" != "firebase" ]; then
+  echo "game_backend must be 'custom' or 'firebase'." >&2
   exit 1
 fi
 if [[ ! "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]; then
@@ -112,15 +117,18 @@ start_stack() {
 }
 
 write_caddyfile() {
-  local config
+  local config ws_route=""
+  if [ "$game_backend" = "custom" ]; then
+    ws_route="    handle /ws* {
+        reverse_proxy 127.0.0.1:$API_PORT
+    }"
+  fi
   config="$(cat <<CADDY
 $domain {
     handle /api/* {
         reverse_proxy 127.0.0.1:$API_PORT
     }
-    handle /ws* {
-        reverse_proxy 127.0.0.1:$API_PORT
-    }
+$ws_route
     handle {
         reverse_proxy 127.0.0.1:$GAME_PORT
     }
@@ -203,4 +211,8 @@ sudo -n rm -f "$CADDY_BACKUP" 2>/dev/null || true
 
 echo "API:  $api_image -> 127.0.0.1:${API_PORT}"
 echo "Game: $game_image -> 127.0.0.1:${GAME_PORT}"
-echo "Caddy: /api/* and /ws* -> API, everything else -> game"
+if [ "$game_backend" = "custom" ]; then
+  echo "Caddy: /api/* and /ws* -> API, everything else -> game"
+else
+  echo "Caddy: /api/* -> API, everything else -> game (Firebase mode has no /ws proxy)"
+fi

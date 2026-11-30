@@ -27,12 +27,14 @@ These come from the repository owner and are not negotiable.
 6. **Do not claim something works without verifying it.** Run the checks in
    "Verification" below. If you could not verify something, say so explicitly.
 7. **Keep the API and game images separate.** The API container must not serve
-   the game in production (`SERVE_GAME=0`). Caddy routes `/api/*` and `/ws*` to
-   the API and everything else to the game. An AI Studio/Firebase frontend must
-   be replaceable without changing or rebuilding the API image.
+   the game in production (`SERVE_GAME=0`). Caddy routes `/api/*` to the API;
+   `/ws*` goes to the API only in custom mode, and everything else goes to the
+   game. An AI Studio/Firebase frontend must be replaceable without changing or
+   rebuilding the API image.
 8. **Backend selection lives in `config/game-backend.json`.** Change that file,
    not game source, to switch `custom` vs `firebase`. Do not hardcode the
-   selected backend into either image.
+   selected backend into either image. In Firebase mode Caddy must not proxy
+   `/ws` to the custom API.
 
 ---
 
@@ -56,14 +58,16 @@ Browser
   │  HTTPS + WSS
   ▼
 Caddy (:443, automatic TLS)
-  ├── /api/*, /ws* ──►  API container (:3001)  ──►  SQLite
+  ├── /api/* ──────────►  API container (:3001)  ──►  SQLite
   │                         │                       /var/lib/ntnu-campus/db/campus.sqlite
   │                         ├── /api/auth/*        scrypt + session tokens
   │                         ├── /api/docs/*        document CRUD
-  │                         ├── /api/admin/*       admin-only
-  │                         └── /ws                doc:change + player relay
+  │                         └── /api/admin/*       admin-only
+  ├── /ws* (custom mode) ►  API :3001  (doc:change + player relay)
+  │   /ws* (firebase)   ►  no proxy; game returns 404
   └── everything else ──►  game container (:3000, nginx)
-                              └── static Vite build (dist/)
+                              ├── custom: Vite build in src/
+                              └── firebase: legacy snapshot in firebase-game/
 ```
 
 | Concern | File |

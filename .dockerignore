@@ -10,3 +10,5 @@ node_modules
 *.tfstate
 *.tfstate.*
 data/
+firebase-game/node_modules
+firebase-game/dist

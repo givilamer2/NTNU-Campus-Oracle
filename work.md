@@ -30,17 +30,19 @@ Browser
   │  HTTPS + WSS (token in the WS query string)
   ▼
 Caddy (:443, automatic TLS)
-  ├── /api/*, /ws* ──►  API container (:3001)
+  ├── /api/* ──────────►  API container (:3001)
   │                         ├── /api/auth/*    scrypt, sessions, email tokens,
   │                         │                   Google/Apple OAuth, rate limits
   │                         ├── /api/docs/*    document CRUD + scoped reads
   │                         ├── /api/admin/*   roles, bans, kicks, moves, backups
   │                         ├── /api/npc/*     Gemma 4 or local campus brain
-  │                         ├── /ws            scoped doc:change + player relay
   │                         └── SQLite  /var/lib/ntnu-campus/db/campus.sqlite
   │                                           (50 GB OCI block volume)
+  ├── /ws* (custom) ───►  API :3001  scoped doc:change + player relay
+  │   /ws* (firebase) ─►  no proxy; game returns 404
   └── everything else ──►  game container (:3000, nginx)
-                              └── static Vite build (dist/)
+                              ├── custom: Vite build in src/
+                              └── firebase: legacy snapshot in firebase-game/
 ```
 
 The API and game are separate Docker images. `Dockerfile.api` has no game
@@ -96,15 +98,17 @@ Both the instance and the data volume have `prevent_destroy`.
 ### Decoupled API and game
 
 - `Dockerfile.api` contains the Bun/Express backend only.
-- `Dockerfile.game` builds the Vite app and serves it from nginx only.
+- `Dockerfile.game` builds the current Vite app and serves it from nginx only.
+- `Dockerfile.game.firebase` builds the vendored legacy Firebase game.
 - `infra/deploy-stack.sh` starts `ntnu-campus-api` on `127.0.0.1:3001` and
   `ntnu-campus-game` on `127.0.0.1:3000`, writes the Caddy route split, and
   rolls back both containers together if startup or health checks fail.
 - The API mounts the persistent data volume; the game container is stateless.
 - `compose.stack.yaml` runs the same two-container split locally behind Caddy
   on `http://localhost:8080`.
-- The game contract is port 80, SPA fallback, and `GET /healthz`; an AI Studio
-  build that uses Firebase can replace the game image without changing the API.
+- The game contract is port 80 and SPA fallback at `/`; `/healthz` is optional.
+  An AI Studio build that uses Firebase can replace the game image without
+  changing the API.
 - Production run `46485448113` deployed both images and exposed `127.0.0.1:3001`
   (API) and `127.0.0.1:3000` (game). Public `/api/health` is served by Express,
   `/` by nginx, and `/healthz` returns `ok`.
@@ -113,8 +117,10 @@ Both the instance and the data volume have `prevent_destroy`.
   `46486679208` replaced the game with the current `-game` image and reported
   `API unchanged`.
 - `config/game-backend.json` is the single backend switch. `custom` builds the
-  current game against `/api`; `firebase` deploys a prebuilt AI Studio/Firebase
-  game image. The API stays deployed either way, so switching back is safe.
+  current game against `/api`; `firebase` builds the vendored legacy Firebase
+  game in `firebase-game/` (or uses `firebaseImage` if set). The API stays
+  deployed either way, so switching back is safe. In Firebase mode Caddy leaves
+  `/ws` unproxied so the old game falls back to Firestore.
 - Production runs `46487924432` and `46488833909` verified the `custom` config
   path: the API and current game image were built and deployed, and public
   health stayed green. The `firebase` branch is wired but not exercised because

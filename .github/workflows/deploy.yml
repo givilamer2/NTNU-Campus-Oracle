@@ -339,15 +339,27 @@ jobs:
               --push .
           else
             game_ref="$(jq -r '.firebaseImage // empty' config/game-backend.json)"
-            if [[ ! "$game_ref" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+:[a-f0-9]{40}-game$ ]]; then
-              echo "::error::Set config/game-backend.json firebaseImage to an immutable ghcr.io/owner/repository:<full-commit-sha>-game image."
-              exit 1
+            if [ -n "$game_ref" ]; then
+              if [[ ! "$game_ref" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+:[a-f0-9]{40}-game$ ]]; then
+                echo "::error::firebaseImage must be an immutable ghcr.io/owner/repository:<full-commit-sha>-game image when set."
+                exit 1
+              fi
+              echo "Using prebuilt Firebase game image: $game_ref"
+            else
+              game_ref="${image_base}:${GITHUB_SHA}-game"
+              docker buildx build \
+                --platform linux/arm64 \
+                --file Dockerfile.game.firebase \
+                --cache-from type=gha,scope=firebase-game \
+                --cache-to type=gha,mode=max,scope=firebase-game \
+                --tag "$game_ref" \
+                --push .
             fi
-            echo "Using prebuilt Firebase game image: $game_ref"
           fi
 
           echo "api_ref=$api_ref" >> "$GITHUB_OUTPUT"
           echo "game_ref=$game_ref" >> "$GITHUB_OUTPUT"
+          echo "game_backend=$backend" >> "$GITHUB_OUTPUT"
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
@@ -418,6 +430,7 @@ jobs:
           VM_HOST: ${{ steps.infrastructure.outputs.public_ip }}
           API_IMAGE: ${{ steps.images.outputs.api_ref }}
           GAME_IMAGE: ${{ steps.images.outputs.game_ref }}
+          GAME_BACKEND: ${{ steps.images.outputs.game_backend }}
           DOMAIN: ${{ steps.infrastructure.outputs.duckdns_domain }}.duckdns.org
         run: |
           set -euo pipefail
@@ -511,7 +524,7 @@ jobs:
           printf '%s' "$GHCR_TOKEN" |
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
 
-          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "bash -s -- '$API_IMAGE' '$GAME_IMAGE' '$DOMAIN'" < infra/deploy-stack.sh
+          ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "bash -s -- '$API_IMAGE' '$GAME_IMAGE' '$GAME_BACKEND' '$DOMAIN'" < infra/deploy-stack.sh
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
             "sudo -n systemctl is-active caddy docker; sudo -n ss -lntp; sudo -n ufw status verbose || true; sudo -n iptables -S INPUT || true; sudo -n nft list ruleset || true"
 
