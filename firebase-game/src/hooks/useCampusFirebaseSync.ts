@@ -183,6 +183,7 @@ export function useCampusFirebaseSync(
   >(new Map());
   const lastPlayerSyncMsRef = useRef<number>(0);
   const lastFirestorePlayerCheckpointMsRef = useRef<number>(0);
+  const lastFirestorePlayerSigRef = useRef<string>('');
   const lastWsSendMsRef = useRef<number>(0);
   const lastSyncedActivityRef = useRef<string>('');
   const wsRef = useRef<WebSocket | null>(null);
@@ -199,6 +200,9 @@ export function useCampusFirebaseSync(
   const onAccountPlayerLoadedRef = useRef(onAccountPlayerLoaded);
   const onSessionTakenOverRef = useRef(onSessionTakenOver);
   const onPlayerKickedRef = useRef(onPlayerKicked);
+  const publishPlayerFnRef = useRef<
+    ((player: HumanPlayerState, includeProfileFields?: boolean) => Promise<void>) | null
+  >(null);
 
   useEffect(() => {
     localPlayerIdRef.current = localPlayerId;
@@ -568,8 +572,8 @@ export function useCampusFirebaseSync(
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    // The legacy Firebase build uses Firestore for data. Do not attempt the
-    // custom API WebSocket path when this bundle is deployed on its own.
+    // This bundle is served from the Firebase-only image. The custom API
+    // WebSocket relay is not part of that deployment.
     if (import.meta.env.VITE_FIREBASE_ONLY === '1') return;
     let cancelled = false;
     let reconnectTimer = 0;
@@ -639,6 +643,9 @@ export function useCampusFirebaseSync(
               raw.activityTargetId === null || typeof raw.activityTargetId === 'string'
                 ? (raw.activityTargetId as string | null)
                 : existing.activityTargetId;
+            if (typeof raw.insideFloor === 'number') existing.insideFloor = raw.insideFloor;
+            if (typeof raw.godModeActive === 'boolean') existing.godModeActive = raw.godModeActive;
+            if (typeof raw.isFlying === 'boolean') existing.isFlying = raw.isFlying;
             existing.arrivalProgress =
               typeof raw.arrivalProgress === 'number' ? raw.arrivalProgress : existing.arrivalProgress;
             existing.isHumanControlled =
@@ -808,6 +815,7 @@ export function useCampusFirebaseSync(
         if (!snap.exists()) {
           worldExistsRef.current = false;
           remoteLeaderIdRef.current = null;
+          hydratedInitialWorldRef.current = true;
           return;
         }
         worldExistsRef.current = true;
@@ -1005,7 +1013,9 @@ export function useCampusFirebaseSync(
           const raw = d.data() as Record<string, unknown>;
           const ts = raw.updatedAt as Timestamp | undefined;
           const pid = String(raw.playerId || d.id);
-          createdPlayerIdsRef.current.add(pid);
+          if (!snap.metadata.hasPendingWrites) {
+            createdPlayerIdsRef.current.add(pid);
+          }
           return {
             playerId: pid,
             name: String(raw.name || 'Campus Player'),
@@ -1199,16 +1209,47 @@ export function useCampusFirebaseSync(
     };
   }, [simRef]);
 
-  // 3. Account-wide auto-hydration when user signs in AFTER initial players snapshot
+  // 3. Account-wide auto-hydration & guest-to-account upgrade when user signs in
   useEffect(() => {
     const uid = status.user && !status.user.isAnonymous ? status.user.uid : null;
-    if (!uid || localPlayerId || hydratedAccountUidRef.current === uid) return;
-    const found = status.remotePlayers.find((p) => p.ownerUid === uid);
-    if (found) {
-      hydratedAccountUidRef.current = uid;
-      onAccountPlayerLoadedRef.current?.(found);
+    if (!uid || hydratedAccountUidRef.current === uid) return;
+
+    const existingAccountChar = status.remotePlayers.find((p) => p.ownerUid === uid);
+    if (!localPlayerId) {
+      if (existingAccountChar) {
+        hydratedAccountUidRef.current = uid;
+        onAccountPlayerLoadedRef.current?.(existingAccountChar);
+      }
+      return;
     }
-  }, [localPlayerId, status.remotePlayers, status.user]);
+
+    // If user started Play Mode as a guest and then signed in, seamlessly migrate ownership
+    const currentLocal = simRef.current.players.find((p) => p.playerId === localPlayerId);
+    if (currentLocal && currentLocal.ownerUid === 'guest') {
+      hydratedAccountUidRef.current = uid;
+      if (existingAccountChar) {
+        onAccountPlayerLoadedRef.current?.(existingAccountChar);
+      } else {
+        const nextPlayerId = `pl_acct_${uid.slice(0, 12)}`;
+        const migrated: HumanPlayerState = {
+          ...currentLocal,
+          playerId: nextPlayerId,
+          ownerUid: uid,
+          activeSessionId: clientIdRef.current,
+          updatedMs: Date.now(),
+        };
+        simRef.current.players = [
+          ...simRef.current.players.filter(
+            (p) => p.playerId !== localPlayerId && p.playerId !== nextPlayerId,
+          ),
+          migrated,
+        ];
+        localPlayerIdRef.current = nextPlayerId;
+        void publishPlayerFnRef.current?.(migrated, true);
+        onAccountPlayerLoadedRef.current?.(migrated);
+      }
+    }
+  }, [localPlayerId, simRef, status.remotePlayers, status.user]);
 
   // 4. Signed-in Friendships & Direct Inbox Listeners
   useEffect(() => {
@@ -2018,6 +2059,9 @@ export function useCampusFirebaseSync(
           });
         }
       } catch (err) {
+        if (attemptedCreate) {
+          createdPlayerIdsRef.current.delete(safeId);
+        }
         try {
           handleFirestoreError(
             err,
@@ -2041,6 +2085,10 @@ export function useCampusFirebaseSync(
     },
     [],
   );
+
+  useEffect(() => {
+    publishPlayerFnRef.current = publishOrUpdatePlayer;
+  }, [publishOrUpdatePlayer]);
 
   // Smooth 20Hz RTDB / WebSocket movement stream + durable Firestore checkpoints
   const syncLocalPlayerThrottle = useCallback(() => {
@@ -2090,6 +2138,9 @@ export function useCampusFirebaseSync(
           carSpeed: Math.round((localPlayer.carSpeed || 0) * 100) / 100,
           activity: localPlayer.activity,
           activityTargetId: localPlayer.activityTargetId,
+          insideFloor: localPlayer.insideFloor ?? 0,
+          godModeActive: Boolean(localPlayer.godModeActive),
+          isFlying: Boolean(localPlayer.isFlying),
           arrivalProgress: Math.round(localPlayer.arrivalProgress * 100) / 100,
           isHumanControlled: localPlayer.isHumanControlled,
         }),
@@ -2097,10 +2148,18 @@ export function useCampusFirebaseSync(
     }
 
     const activityChanged = lastSyncedActivityRef.current !== localPlayer.activity;
-    const firestoreInterval =
-      rtdbActiveRef.current || wsRef.current?.readyState === WebSocket.OPEN ? 3500 : 600;
-    if (activityChanged || now - lastFirestorePlayerCheckpointMsRef.current >= firestoreInterval) {
+    const playerSig = `${Math.round(localPlayer.x * 4)}:${Math.round(localPlayer.z * 4)}:${Math.round(localPlayer.facing * 10)}:${localPlayer.activity}:${localPlayer.activityTargetId || ''}:${localPlayer.insideFloor ?? 0}:${localPlayer.godModeActive ? 1 : 0}`;
+    const stateChanged = playerSig !== lastFirestorePlayerSigRef.current;
+    const activeInterval =
+      rtdbActiveRef.current || wsRef.current?.readyState === WebSocket.OPEN ? 3500 : 850;
+    const elapsedSinceCheckpoint = now - lastFirestorePlayerCheckpointMsRef.current;
+    if (
+      activityChanged ||
+      (stateChanged && elapsedSinceCheckpoint >= activeInterval) ||
+      elapsedSinceCheckpoint >= 15000
+    ) {
       lastSyncedActivityRef.current = localPlayer.activity;
+      lastFirestorePlayerSigRef.current = playerSig;
       lastFirestorePlayerCheckpointMsRef.current = now;
       void publishOrUpdatePlayer(localPlayer);
     }

@@ -187,14 +187,12 @@ service cloud.firestore {
     }
 
     function isValidPlayerProfile(data) {
-      return data.playerId is string && data.playerId.size() <= 80
-        && data.isPublic == true
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+      return data.isPublic == true
         && data.isHumanControlled is bool
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 48
         && data.gender in ['Woman', 'Man', 'Non-binary']
         && data.age is number && data.age >= 18 && data.age <= 99
-        && data.birthday is string
+        && data.birthday is string && data.birthday.size() <= 32
         && data.orientation in ['Straight', 'Bisexual', 'Gay', 'Lesbian', 'Pansexual', 'Asexual']
         && data.role is string && data.role.size() <= 60
         && data.roleNo is string && data.roleNo.size() <= 60
@@ -203,18 +201,18 @@ service cloud.firestore {
     }
 
     function isValidPlayerAppearance(data) {
-      return data.jacketColor is string
-        && data.pantsColor is string
-        && data.hairColor is string
-        && data.skinColor is string
-        && data.accentColor is string
+      return data.jacketColor is string && data.jacketColor.size() <= 16
+        && data.pantsColor is string && data.pantsColor.size() <= 16
+        && data.hairColor is string && data.hairColor.size() <= 16
+        && data.skinColor is string && data.skinColor.size() <= 16
+        && data.accentColor is string && data.accentColor.size() <= 16
         && data.fashionStyle in ['nordic_chic', 'sporty', 'cozy_knit', 'streetwear', 'arts_alt', 'classic_blazer']
         && data.hairStyle in ['short', 'bob', 'long', 'ponytail', 'curly', 'beanie']
         && data.hasBackpack is bool
         && data.hasBeanie is bool
         && data.hasScarf is bool
         && data.hasSkirt is bool
-        && data.heightScale is number;
+        && data.heightScale is number && data.heightScale >= 0.7 && data.heightScale <= 1.3;
     }
 
     function isValidPlayerMotion(data) {
@@ -225,14 +223,12 @@ service cloud.firestore {
         && data.dramaProneness is number
         && data.x is number && data.x >= -130 && data.x <= 130
         && data.z is number && data.z >= -130 && data.z <= 130
-        && data.facing is number
+        && data.facing is number && data.facing >= -7 && data.facing <= 7
         && isValidPlayerActivity(data.activity)
         && data.activityTargetId is string && data.activityTargetId.size() <= 80
         && data.chatMessage is string && data.chatMessage.size() <= 160
         && data.chatSentAtMs is number && data.chatSentAtMs >= 0
-        && data.arrivalProgress is number && data.arrivalProgress >= 0 && data.arrivalProgress <= 1
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.arrivalProgress is number && data.arrivalProgress >= 0 && data.arrivalProgress <= 1;
     }
 
     function isValidPlayerOptional(data) {
@@ -253,14 +249,14 @@ service cloud.firestore {
     }
 
     function isValidPlayerSocialOptional(data) {
-      return (!('mood' in data) || data.mood is string)
-        && (!('relationshipStatus' in data) || data.relationshipStatus is string)
-        && (!('partnerId' in data) || data.partnerId is string)
-        && (!('partnerName' in data) || data.partnerName is string)
-        && (!('thoughtNo' in data) || data.thoughtNo is string)
-        && (!('thoughtEn' in data) || data.thoughtEn is string)
-        && (!('speechNo' in data) || data.speechNo is string)
-        && (!('speechEn' in data) || data.speechEn is string)
+      return (!('mood' in data) || (data.mood is string && data.mood.size() <= 24))
+        && (!('relationshipStatus' in data) || (data.relationshipStatus is string && data.relationshipStatus.size() <= 24))
+        && (!('partnerId' in data) || (data.partnerId is string && data.partnerId.size() <= 80))
+        && (!('partnerName' in data) || (data.partnerName is string && data.partnerName.size() <= 48))
+        && (!('thoughtNo' in data) || (data.thoughtNo is string && data.thoughtNo.size() <= 120))
+        && (!('thoughtEn' in data) || (data.thoughtEn is string && data.thoughtEn.size() <= 120))
+        && (!('speechNo' in data) || (data.speechNo is string && data.speechNo.size() <= 160))
+        && (!('speechEn' in data) || (data.speechEn is string && data.speechEn.size() <= 160))
         && (!('kickedAtMs' in data) || data.kickedAtMs is number);
     }
 
@@ -389,7 +385,7 @@ service cloud.firestore {
 
     // Public collaborative 3D built items (synced regardless of login)
     match /campus_builds/{buildId} {
-      allow get: if isValidId(buildId) && resource.data.isPublic == true;
+      allow get: if isValidId(buildId) && (resource == null || resource.data.isPublic == true);
       allow list: if resource.data.isPublic == true;
 
       allow create: if isValidId(buildId)
@@ -430,7 +426,7 @@ service cloud.firestore {
 
     // Public landmark notes (synced regardless of login)
     match /campus_notes/{noteId} {
-      allow get: if isValidId(noteId) && resource.data.isPublic == true;
+      allow get: if isValidId(noteId) && (resource == null || resource.data.isPublic == true);
       allow list: if resource.data.isPublic == true;
 
       allow create: if isValidId(noteId)
@@ -464,6 +460,7 @@ service cloud.firestore {
           isAdmin() ||
           (!isBanned() && isSignedIn() && existing().ownerUid == request.auth.uid)
         )
+        && (isAdmin() || !incoming().diff(existing()).affectedKeys().hasAny(['kickedAtMs']))
         && isValidCampusPlayer(incoming())
         && incoming().playerId == existing().playerId
         && incoming().isPublic == existing().isPublic
@@ -483,7 +480,7 @@ service cloud.firestore {
 
     // Public Play Mode & Creator Mode live human chat bubbles & short voice clips
     match /campus_chats/{chatId} {
-      allow get: if isValidId(chatId) && resource.data.isPublic == true;
+      allow get: if isValidId(chatId) && (resource == null || resource.data.isPublic == true);
       allow list: if resource.data.isPublic == true;
 
       allow create: if isValidId(chatId)

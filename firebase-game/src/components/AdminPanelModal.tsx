@@ -406,7 +406,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <div className="text-xs">
                   <div className="font-extrabold">Instant Mode Switch</div>
                   <div className={`text-[11px] font-semibold ${themeTokens.inkMuted}`}>
-                    Switch freely between Creator Mode & Play Mode anytime.
+                    Switch freely between Free Mode & Play Mode anytime.
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -423,7 +423,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     }`}
                   >
                     <Hammer className="w-3.5 h-3.5" />
-                    <span>Creator Mode</span>
+                    <span>Free Mode</span>
                   </button>
                   <button
                     type="button"
