@@ -16,6 +16,7 @@
 import type { Express, Request, Response } from 'express';
 import { randomBytes } from 'node:crypto';
 import type { AuthService } from './auth';
+import { verifyIdToken } from './oidc';
 
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -34,35 +35,6 @@ export function readGoogleConfig(): GoogleOAuthConfig | null {
   const publicOrigin = process.env.PUBLIC_ORIGIN?.trim();
   if (!clientId || !clientSecret || !publicOrigin) return null;
   return { clientId, clientSecret, publicOrigin: publicOrigin.replace(/\/+$/, '') };
-}
-
-interface GoogleIdTokenPayload {
-  sub: string;
-  email?: string;
-  email_verified?: boolean | string;
-  name?: string;
-  aud?: string;
-  iss?: string;
-  exp?: number;
-}
-
-/** Decodes and validates the claims we rely on. Signature is covered by the TLS token exchange. */
-function decodeIdToken(idToken: string, clientId: string): GoogleIdTokenPayload {
-  const parts = idToken.split('.');
-  if (parts.length !== 3) throw new Error('Malformed Google ID token.');
-  const payload = JSON.parse(
-    Buffer.from(parts[1], 'base64url').toString('utf8'),
-  ) as GoogleIdTokenPayload;
-
-  if (payload.aud !== clientId) throw new Error('Google ID token audience mismatch.');
-  if (payload.iss !== 'accounts.google.com' && payload.iss !== 'https://accounts.google.com') {
-    throw new Error('Google ID token issuer mismatch.');
-  }
-  if (typeof payload.exp === 'number' && payload.exp * 1000 < Date.now()) {
-    throw new Error('Google ID token has expired.');
-  }
-  if (!payload.sub) throw new Error('Google ID token is missing a subject.');
-  return payload;
 }
 
 export function registerGoogleOAuth(
@@ -124,7 +96,12 @@ export function registerGoogleOAuth(
       const tokens = (await tokenRes.json()) as { id_token?: string };
       if (!tokens.id_token) return fail('Google did not return an identity token.');
 
-      const profile = decodeIdToken(tokens.id_token, config.clientId);
+      const profile = await verifyIdToken({
+        idToken: tokens.id_token,
+        audience: config.clientId,
+        issuer: ['https://accounts.google.com', 'accounts.google.com'],
+        jwksUri: GOOGLE_CERTS_URL,
+      });
       if (!profile.email) return fail('Google did not share an email address.');
 
       const oneTimeCode = auth.signInWithGoogleProfile({
@@ -142,10 +119,6 @@ export function registerGoogleOAuth(
     }
   });
 
-  // Exposed so the client can hide the Google button when it is not configured.
-  app.get('/api/auth/providers', (_req: Request, res: Response) => {
-    res.json({ password: true, google: true });
-  });
 }
 
 export { GOOGLE_CERTS_URL };

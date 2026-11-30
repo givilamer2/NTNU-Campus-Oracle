@@ -76,6 +76,41 @@ CREATE TABLE IF NOT EXISTS oauth_codes (
   created_ms  INTEGER NOT NULL,
   expires_ms  INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS email_tokens (
+  token       TEXT PRIMARY KEY,
+  uid         TEXT NOT NULL,
+  purpose     TEXT NOT NULL,
+  created_ms  INTEGER NOT NULL,
+  expires_ms  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_tokens_uid ON email_tokens (uid, purpose);
+
+CREATE TABLE IF NOT EXISTS oauth_identities (
+  provider    TEXT NOT NULL,
+  sub         TEXT NOT NULL,
+  uid         TEXT NOT NULL,
+  created_ms  INTEGER NOT NULL,
+  PRIMARY KEY (provider, sub)
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_identities_uid ON oauth_identities (uid);
+
+CREATE TABLE IF NOT EXISTS bans (
+  uid         TEXT PRIMARY KEY,
+  reason      TEXT NOT NULL,
+  banned_by   TEXT NOT NULL,
+  banned_ms   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kicks (
+  player_id   TEXT PRIMARY KEY,
+  uid         TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  kicked_by   TEXT NOT NULL,
+  kicked_ms   INTEGER NOT NULL,
+  expires_ms  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kicks_uid ON kicks (uid);
 `;
 
 import { createRequire } from 'node:module';
@@ -141,6 +176,12 @@ export class CampusDatabase {
     if (!before) return false;
     this.db.prepare('DELETE FROM documents WHERE collection = ? AND id = ?').run(collection, id);
     return true;
+  }
+
+  /** Copies the live database to a standalone SQLite file using SQLite's backup primitive. */
+  backupTo(filePath: string): void {
+    const escaped = filePath.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
   }
 
   queryDocs(collection: string, options: QueryOptions = {}): StoredDoc[] {
@@ -244,6 +285,16 @@ export class CampusDatabase {
     this.db.prepare('UPDATE users SET email_verified = 1 WHERE uid = ?').run(uid);
   }
 
+  updatePassword(uid: string, passwordHash: string, passwordSalt: string): void {
+    this.db
+      .prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE uid = ?')
+      .run(passwordHash, passwordSalt, uid);
+  }
+
+  listUsers(): UserRow[] {
+    return this.db.prepare('SELECT * FROM users ORDER BY created_ms DESC').all() as UserRow[];
+  }
+
   // ----------------------------------------------------------------- sessions
 
   createSession(token: string, uid: string, ttlMs: number): void {
@@ -279,11 +330,144 @@ export class CampusDatabase {
 
   // -------------------------------------------------------------- oauth codes
 
+  purgeExpiredOAuthCodes(): void {
+    this.db.prepare('DELETE FROM oauth_codes WHERE expires_ms < ?').run(Date.now());
+  }
+
   createOAuthCode(code: string, uid: string, ttlMs: number): void {
     const now = Date.now();
     this.db
       .prepare('INSERT INTO oauth_codes (code, uid, created_ms, expires_ms) VALUES (?, ?, ?, ?)')
       .run(code, uid, now, now + ttlMs);
+  }
+
+  // -------------------------------------------------------- oauth identities
+
+  linkOAuthIdentity(provider: string, sub: string, uid: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO oauth_identities (provider, sub, uid, created_ms) VALUES (?, ?, ?, ?)
+         ON CONFLICT(provider, sub) DO UPDATE SET uid = excluded.uid`,
+      )
+      .run(provider, sub, uid, Date.now());
+  }
+
+  findOAuthIdentity(provider: string, sub: string): string | null {
+    const row = this.db
+      .prepare('SELECT uid FROM oauth_identities WHERE provider = ? AND sub = ?')
+      .get(provider, sub) as { uid: string } | undefined;
+    return row?.uid ?? null;
+  }
+
+  // ------------------------------------------------------------- email tokens
+
+  createEmailToken(token: string, uid: string, purpose: string, ttlMs: number): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        'INSERT INTO email_tokens (token, uid, purpose, created_ms, expires_ms) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run(token, uid, purpose, now, now + ttlMs);
+  }
+
+  /** Single-use: the row is deleted as it is read. */
+  consumeEmailToken(token: string, purpose: string): string | null {
+    const row = this.db
+      .prepare('SELECT uid, expires_ms FROM email_tokens WHERE token = ? AND purpose = ?')
+      .get(token, purpose) as { uid: string; expires_ms: number } | undefined;
+    if (!row) return null;
+    this.db.prepare('DELETE FROM email_tokens WHERE token = ?').run(token);
+    if (row.expires_ms < Date.now()) return null;
+    return row.uid;
+  }
+
+  deleteEmailTokensForUser(uid: string, purpose?: string): void {
+    if (purpose) {
+      this.db.prepare('DELETE FROM email_tokens WHERE uid = ? AND purpose = ?').run(uid, purpose);
+    } else {
+      this.db.prepare('DELETE FROM email_tokens WHERE uid = ?').run(uid);
+    }
+  }
+
+  purgeExpiredEmailTokens(): void {
+    this.db.prepare('DELETE FROM email_tokens WHERE expires_ms < ?').run(Date.now());
+  }
+
+  // -------------------------------------------------------------------- bans
+
+  isBanned(uid: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 AS present FROM bans WHERE uid = ?').get(uid));
+  }
+
+  getBan(uid: string): { uid: string; reason: string; bannedBy: string; bannedMs: number } | null {
+    const row = this.db
+      .prepare('SELECT uid, reason, banned_by, banned_ms FROM bans WHERE uid = ?')
+      .get(uid) as
+      | { uid: string; reason: string; banned_by: string; banned_ms: number }
+      | undefined;
+    if (!row) return null;
+    return { uid: row.uid, reason: row.reason, bannedBy: row.banned_by, bannedMs: row.banned_ms };
+  }
+
+  banUser(uid: string, reason: string, bannedBy: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO bans (uid, reason, banned_by, banned_ms) VALUES (?, ?, ?, ?)
+         ON CONFLICT(uid) DO UPDATE SET reason = excluded.reason, banned_by = excluded.banned_by, banned_ms = excluded.banned_ms`,
+      )
+      .run(uid, reason, bannedBy, Date.now());
+  }
+
+  unbanUser(uid: string): boolean {
+    const before = this.getBan(uid);
+    this.db.prepare('DELETE FROM bans WHERE uid = ?').run(uid);
+    return Boolean(before);
+  }
+
+  listBans(): { uid: string; reason: string; bannedBy: string; bannedMs: number }[] {
+    const rows = this.db
+      .prepare('SELECT uid, reason, banned_by, banned_ms FROM bans ORDER BY banned_ms DESC')
+      .all() as { uid: string; reason: string; banned_by: string; banned_ms: number }[];
+    return rows.map((row) => ({
+      uid: row.uid,
+      reason: row.reason,
+      bannedBy: row.banned_by,
+      bannedMs: row.banned_ms,
+    }));
+  }
+
+  // -------------------------------------------------------------------- kicks
+
+  kickPlayer(playerId: string, uid: string, reason: string, kickedBy: string, ttlMs: number): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO kicks (player_id, uid, reason, kicked_by, kicked_ms, expires_ms) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(player_id) DO UPDATE SET reason = excluded.reason, kicked_by = excluded.kicked_by, kicked_ms = excluded.kicked_ms, expires_ms = excluded.expires_ms`,
+      )
+      .run(playerId, uid, reason, kickedBy, now, now + ttlMs);
+  }
+
+  getActiveKick(playerId: string, uid?: string): { reason: string; expiresMs: number } | null {
+    const row = uid
+      ? (this.db
+          .prepare(
+            'SELECT reason, expires_ms FROM kicks WHERE player_id = ? OR uid = ? ORDER BY kicked_ms DESC LIMIT 1',
+          )
+          .get(playerId, uid) as { reason: string; expires_ms: number } | undefined)
+      : (this.db
+          .prepare('SELECT reason, expires_ms FROM kicks WHERE player_id = ?')
+          .get(playerId) as { reason: string; expires_ms: number } | undefined);
+    if (!row) return null;
+    if (row.expires_ms < Date.now()) {
+      this.db.prepare('DELETE FROM kicks WHERE player_id = ?').run(playerId);
+      return null;
+    }
+    return { reason: row.reason, expiresMs: row.expires_ms };
+  }
+
+  purgeExpiredKicks(): void {
+    this.db.prepare('DELETE FROM kicks WHERE expires_ms < ?').run(Date.now());
   }
 
   /** Single-use: the row is deleted as it is read. */

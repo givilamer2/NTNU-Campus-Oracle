@@ -57,11 +57,18 @@ Caddy (:443, automatic TLS)  ──►  Bun + Express container (:3000)
 
 | Concern | File |
 |---|---|
-| Storage | `server/db.ts` — one `documents` table keyed by `(collection, id)`, JSON1 queries |
-| Auth | `server/auth.ts` — scrypt passwords, opaque 30-day session tokens |
+| Storage | `server/db.ts` — documents, users, sessions, OAuth codes, email tokens, bans, kicks |
+| Auth | `server/auth.ts` — scrypt passwords, opaque 30-day sessions, email verification/reset |
 | REST | `server/api.ts` |
-| Realtime | `server/realtime.ts` |
+| Realtime documents | `server/realtime.ts` — scoped change feed |
+| Realtime players | `server/player-relay.ts` — speed validation, corrections, AOI snapshots |
+| Rate limits | `server/rate-limit.ts` |
+| Email | `server/mailer.ts` — Resend/SMTP, dev links outside production |
+| Backups | `server/backups.ts`, `server/backup-cli.ts` |
 | Optional Google OAuth | `server/google-oauth.ts` |
+| Optional Apple OAuth | `server/apple-oauth.ts` |
+| OIDC verification | `server/oidc.ts` |
+| Local NPC fallback | `server/local-npc.ts` |
 | Client SDK | `src/services/localBackend.ts` |
 | Sync hook | `src/hooks/useCampusFirebaseSync.ts` (name is historical; it is not Firebase) |
 
@@ -74,9 +81,15 @@ Agents repeatedly get these wrong because old docs and file names are misleading
 - **Firebase is gone.** No Firestore, no RTDB, no Firebase Auth. The `firebase`
   package is uninstalled. `src/firebase.ts` is a 20-line compatibility shim that
   only exports `ADMIN_EMAIL` / `isAdminUser`.
-- **Nakama is NOT deployed.** `infra/nakama/runtime.ts` and `compose.yaml` exist
-  and are unit-tested, but nothing starts them and the browser never contacts
-  them. Do not describe Nakama as the backend.
+- **Nakama is NOT deployed and is not required.** The native
+  `server/player-relay.ts` implements authoritative movement validation,
+  corrections, area-of-interest snapshots, and kick/ban handling. The Nakama
+  files remain an optional local prototype.
+- **The live player relay is consumed.** `localBackend` dispatches `player:*`
+  messages; do not remove that path or multiplayer silently reverts to 3.5 s
+  checkpoints.
+- **Subscriptions are scoped server-side.** Inbox/friendship events only reach
+  participants and admin collections only reach admins.
 - **`useCampusFirebaseSync.ts` is not Firebase.** The filename is legacy. It
   talks to `localBackend`.
 - **The app container is not stateless.** It mounts a persistent data volume.
@@ -85,14 +98,8 @@ Agents repeatedly get these wrong because old docs and file names are misleading
 
 ## Deployment
 
-Push-triggered workflow runs conclude `action_required` with no jobs. **Always
-dispatch manually:**
-
-```bash
-gh workflow run deploy.yml --ref deploy
-```
-
-Read-only Always Free audit (does not deploy):
+Push-triggered deploys work again; `gh workflow run deploy.yml --ref deploy` is
+also supported. Read-only Always Free audit:
 
 ```bash
 gh workflow run deploy.yml --ref deploy -f audit_only=true
@@ -101,6 +108,17 @@ gh workflow run deploy.yml --ref deploy -f audit_only=true
 The workflow builds an ARM64 image, pushes to GHCR, applies Terraform, updates
 DuckDNS, deploys over SSH, and verifies public HTTPS. A failed health check rolls
 back to the previous image automatically.
+
+Backups:
+
+```bash
+gh workflow run backup.yml --ref deploy   # manual
+```
+
+The workflow creates a SQLite snapshot, copies it off the VM, and uploads it to
+OCI Object Storage. GitHub only executes `schedule` workflows from the default
+branch; since `main` is frozen, run it with workflow_dispatch or an external
+scheduler. The server's own daily local snapshots remain active.
 
 ### Data safety
 
@@ -117,12 +135,12 @@ Run these before claiming a change works:
 
 ```bash
 bun run lint                              # tsc --noEmit
-bunx tsx --test src/sim/sim.test.ts       # 28 tests
+bun run test                              # 41 tests
 bun run build                             # vite build
 cd infra/terraform && terraform validate
 ```
 
-There is **no `test` script** in `package.json`; `bun test` will not work.
+`bun test` alone is not the harness; use the `test` script.
 
 For backend changes, also smoke-test the API:
 
@@ -142,7 +160,9 @@ curl -s https://ntnucampus.duckdns.org/api/health
 - **Server decides authorization.** Never trust a client-supplied `ownerUid`,
   `isAdmin`, or session identity. `server/api.ts` sets ownership itself.
 - **Validate and clamp at the boundary.** Coordinates, string lengths, and
-  numeric ranges are clamped server-side.
+  numeric ranges are clamped server-side. SQL filter operators are allow-listed.
+- **Guest writes are limited to public sandbox collections** and rate-limited.
+  Do not add `campus_inbox` or `campus_friendships` to the guest allow-list.
 - **Keep the sync hook's public API stable.** `App.tsx` and the components depend
   on the exact shape returned by `useCampusFirebaseSync`. Changing it cascades
   into many files.
@@ -176,21 +196,20 @@ curl -s https://ntnucampus.duckdns.org/api/health
 | Adding a file under `server/` | Must also be copied in the Dockerfile runtime stage |
 | Assuming push-to-deploy works | It does not; dispatch manually |
 | Trusting `DEPLOYMENT.md` history | It described Firebase long after the migration; keep docs current |
-| Running `bun test` | No such script; use `bunx tsx --test` |
+| Running `bun test` | Use `bun run test` (tsx test harness) |
+| Editing server code while `bun run dev` is running | `tsx server.ts` does not watch; restart the dev server |
 
 ---
 
 ## Current priorities
 
-See [work.md](./work.md) for the full list. The top three:
+See [work.md](./work.md) for the full list.
 
-1. **Back up the SQLite database.** Nothing snapshots the volume. Biggest live
-   risk.
-2. **Verify the game in a real browser.** The client is verified by type-check,
-   build, and API contract only — never clicked through end to end.
-3. **Decide the realtime backend.** Movement still uses the in-memory
-   `livePlayers` map in `server.ts`. Nakama's authoritative-match model is
-   written but unwired. Options and tradeoffs are in `work.md`.
+1. Configure Google/Apple OAuth, email delivery, and optionally
+   `GEMINI_API_KEY` when credentials are available.
+2. Keep the native relay and its client consumer healthy; re-run the load test
+   after significant realtime changes.
+3. Import old Firebase player profiles if the exported data is recovered.
 
 ---
 

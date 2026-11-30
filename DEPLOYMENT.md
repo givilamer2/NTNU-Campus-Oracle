@@ -53,7 +53,13 @@ Add these **repository secrets**:
 - `OCI_PRIVATE_KEY`: the unencrypted RSA PEM private half of the OCI API signing key, including its PEM header/footer. The workflow validates and normalizes it into a protected temporary key file without printing it.
 - `DEPLOY_SSH_PRIVATE_KEY`: the private half of the VM deployment SSH keypair.
 - `DUCKDNS_TOKEN`: the update token shown in your DuckDNS account.
-- `GEMINI_API_KEY` (optional): enables the server-side NPC conversation feature.
+- `GEMINI_API_KEY` (optional): enables Gemma 4 NPC dialogue. Without it the
+  built-in bilingual local campus brain is used.
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (optional): Google sign-in.
+- `APPLE_CLIENT_ID` plus either `APPLE_CLIENT_SECRET` or
+  `APPLE_TEAM_ID` + `APPLE_KEY_ID` + `APPLE_PRIVATE_KEY` (optional): Apple sign-in.
+- `RESEND_API_KEY` or `SMTP_URL` / `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` /
+  `SMTP_PASS`, plus `MAIL_FROM` (optional): verification and password-reset email.
 - `SSH_HOST_KEY_FINGERPRINT`: add this after the first run creates the VM.
 
 The deployment workflow is configured for the requested `ntnucampus` label. The repository is private, so the image is pushed to GHCR privately too. The workflow uses its short-lived `GITHUB_TOKEN` to publish and pull the image; after the first image is published, make sure the package grants this repository's Actions workflow access if prompted.
@@ -66,6 +72,40 @@ ssh-keygen -lf known_hosts -E sha256
 ```
 
 Verify the fingerprint belongs to your new instance before saving it.
+
+## Backups
+
+Two layers protect the SQLite database:
+
+1. The server writes a consistent `VACUUM INTO` snapshot to
+   `/var/lib/ntnu-campus/db/backups/` every 24 hours and keeps 7 days by default
+   (`BACKUP_INTERVAL_HOURS`, `BACKUP_RETENTION_DAYS`).
+2. `.github/workflows/backup.yml` runs on demand, copies a snapshot off the VM
+   with SSH/SCP, and uploads it to OCI Object Storage. It uses
+   `OCI_BACKUP_BUCKET` when set, otherwise the existing `OCI_STATE_BUCKET`,
+   under the `ntnu-campus-backups/` prefix. GitHub only executes scheduled
+   workflows from the default branch, which is intentionally frozen here, so
+   trigger it manually or from an external scheduler.
+
+```bash
+gh workflow run backup.yml --ref deploy
+```
+
+Admins can also create a snapshot from the Admin Control Center's
+**World & Traffic** tab, or call `POST /api/admin/backup`.
+
+## Optional sign-in and email
+
+Google and Apple OAuth are self-hosted OIDC flows; no Firebase console is
+involved. Register these redirect URIs with the providers:
+
+- Google: `https://ntnucampus.duckdns.org/api/auth/google/callback`
+- Apple: `https://ntnucampus.duckdns.org/api/auth/apple/callback`
+
+Email delivery uses Resend when `RESEND_API_KEY` is set, otherwise SMTP. During
+local development without either, the API returns a `devLink` so verification
+and password reset are still testable. Production never returns the token to the
+browser; links are logged server-side instead.
 
 ## Deploy and operate
 
@@ -81,7 +121,9 @@ sudo journalctl -u caddy -f
 
 The game container is bound only to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Deployments replace the container, so don't store durable application data inside it — the SQLite database lives on the mounted data volume instead. Authentication, storage, and realtime sync are all served by the app itself; there is no external backend dependency. Gemini quotas or charges are separate from Oracle compute.
 
-The local Nakama/PostgreSQL stack in `compose.yaml` is development-only at this stage. The deployed browser game does not use it; Nakama is not a production dependency and its local database is not migrated or backed up on the VM.
+The deployed browser game uses the native `server/player-relay.ts`, not Nakama.
+The local Nakama/PostgreSQL stack in `compose.yaml` remains an optional
+development prototype and is not part of the production deployment.
 
 To run that backend locally, copy `infra/nakama/.env.example` to the repository root as `.env`, replace the example database password, then run `docker compose up --build postgres nakama`. The database and Nakama HTTP/console ports are bound to loopback only. This does not start the browser app or connect it to Nakama.
 

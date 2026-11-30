@@ -8,11 +8,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { backend, type LocalDoc, type LocalUser } from '../services/localBackend';
 import {
+  applyLivePlayerPose,
   applyRemoteWorldSummary,
   mergeRemotePlayers,
+  removeRemotePlayer,
   serializeWorldSummary,
   setPlayerHumanControl,
   syncBuiltItemsFromRemote,
+  type LivePlayerPose,
 } from '../sim/campusEngine';
 import type {
   BuiltItemType,
@@ -63,6 +66,9 @@ export interface FirebaseSyncStatus {
   onlineFriendAlert: OnlineFriendAlert | null;
   banNotice: string | null;
   syncError: string | null;
+  authNotice: string | null;
+  pendingResetToken: string | null;
+  providers: { google: boolean; apple: boolean; emailDelivery: boolean } | null;
 }
 
 const WORLD_DOC_ID = 'alesund_main';
@@ -218,6 +224,9 @@ export function useCampusFirebaseSync(
     onlineFriendAlert: null,
     banNotice: null,
     syncError: null,
+    authNotice: null,
+    pendingResetToken: null,
+    providers: null,
   });
 
   const clientIdRef = useRef(createClientSessionId());
@@ -240,6 +249,12 @@ export function useCampusFirebaseSync(
   >(new Map());
   const publishedStoryIdsRef = useRef<Set<string>>(new Set());
   const createdPlayerIdsRef = useRef<Set<string>>(new Set());
+  const livePlayersRef = useRef<Map<string, LivePlayerPose>>(new Map());
+  const lastLiveUpsertMsRef = useRef(0);
+  const lastLiveUiMsRef = useRef(0);
+  const lastLiveUpsertSigRef = useRef('');
+  const alertedFriendsRef = useRef<Set<string>>(new Set());
+  const onlineUidsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     localPlayerIdRef.current = localPlayerId;
@@ -275,17 +290,30 @@ export function useCampusFirebaseSync(
   // ------------------------------------------------------------------- auth
 
   useEffect(() => {
-    void backend.init();
-    return backend.onAuthStateChanged((user) => {
+    const unsubscribe = backend.onAuthStateChanged((user) => {
+      const authError = backend.lastAuthError;
       setStatus((prev) => ({
         ...prev,
         user,
         isAdmin: Boolean(user?.isAdmin),
         authReady: true,
-        syncError: backend.lastAuthError ?? prev.syncError,
+        syncError: authError ?? prev.syncError,
+        authNotice: backend.lastAuthNotice ?? prev.authNotice,
+        pendingResetToken: backend.pendingResetToken,
+        banNotice:
+          authError && /banned/i.test(authError) ? authError : prev.banNotice,
       }));
       if (!user) hydratedAccountUidRef.current = null;
     });
+    void backend.init().then(async () => {
+      try {
+        const providers = await backend.getProviders();
+        setStatus((prev) => ({ ...prev, providers }));
+      } catch {
+        // Offline; the auth buttons still work and report their own errors.
+      }
+    });
+    return unsubscribe;
   }, []);
 
   // --------------------------------------------------------------- players
@@ -295,11 +323,49 @@ export function useCampusFirebaseSync(
       {
         collection: 'campus_players',
         filters: [{ field: 'isPublic', op: '==', value: true }],
-        limit: 60,
+        limit: 250,
       },
       (docs) => {
         const list = docs.map(parsePlayerDoc);
         for (const player of list) createdPlayerIdsRef.current.add(player.playerId);
+        const nowMs = Date.now();
+        onlineUidsRef.current = new Set(
+          list
+            .filter(
+              (player) =>
+                player.isHumanControlled &&
+                player.ownerUid &&
+                player.ownerUid !== 'guest' &&
+                nowMs - player.updatedMs < 120_000,
+            )
+            .map((player) => player.ownerUid),
+        );
+
+        // A document is a periodic checkpoint. If a live packet has already
+        // arrived, its pose is newer and must win when the checkpoint lands.
+        const live = livePlayersRef.current;
+        for (const player of list) {
+          const pose = live.get(player.playerId);
+          if (!pose) continue;
+          if (typeof pose.x === 'number') player.x = pose.x;
+          if (typeof pose.z === 'number') player.z = pose.z;
+          if (typeof pose.facing === 'number') player.facing = pose.facing;
+          if (typeof pose.activity === 'string') {
+            player.activity = pose.activity as HumanPlayerState['activity'];
+          }
+          if (pose.activityTargetId === null || typeof pose.activityTargetId === 'string') {
+            player.activityTargetId = pose.activityTargetId;
+          }
+          if (typeof pose.insideFloor === 'number') player.insideFloor = pose.insideFloor;
+          if (typeof pose.arrivalProgress === 'number') player.arrivalProgress = pose.arrivalProgress;
+          if (pose.chatMessage === null || typeof pose.chatMessage === 'string') {
+            player.chatMessage = pose.chatMessage;
+          }
+          if (typeof pose.chatSentAtMs === 'number') player.chatSentAtMs = pose.chatSentAtMs;
+          if (typeof pose.isHumanControlled === 'boolean') {
+            player.isHumanControlled = pose.isHumanControlled;
+          }
+        }
 
         const currentUid = backend.currentUser?.uid ?? null;
         const activePid = localPlayerIdRef.current;
@@ -323,10 +389,134 @@ export function useCampusFirebaseSync(
         }
 
         mergeRemotePlayers(simRef.current, list, localPlayerIdRef.current, true);
+        for (const pose of live.values()) {
+          applyLivePlayerPose(simRef.current, pose, localPlayerIdRef.current);
+        }
         onRemoteUpdateRef.current?.();
-        setStatus((prev) => ({ ...prev, remotePlayers: list }));
+        setStatus((prev) => ({
+          ...prev,
+          remotePlayers: list,
+          friendships: prev.friendships.map((entry) => ({
+            ...entry,
+            online: onlineUidsRef.current.has(entry.otherUid),
+          })),
+        }));
       },
     );
+  }, [simRef, status.user?.uid]);
+
+  // ------------------------------------------------------- live player relay
+
+  useEffect(() => {
+    const applyPacket = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const packet = raw as Record<string, unknown>;
+      const playerId = typeof packet.playerId === 'string' ? packet.playerId : '';
+      if (!playerId) return;
+      const pose: LivePlayerPose = {
+        playerId,
+        x: typeof packet.x === 'number' ? packet.x : undefined,
+        z: typeof packet.z === 'number' ? packet.z : undefined,
+        facing: typeof packet.facing === 'number' ? packet.facing : undefined,
+        jumpY: typeof packet.jumpY === 'number' ? packet.jumpY : undefined,
+        carSpeed: typeof packet.carSpeed === 'number' ? packet.carSpeed : undefined,
+        activity: typeof packet.activity === 'string' ? packet.activity : undefined,
+        activityTargetId:
+          packet.activityTargetId === null || typeof packet.activityTargetId === 'string'
+            ? (packet.activityTargetId as string | null)
+            : undefined,
+        insideFloor: typeof packet.insideFloor === 'number' ? packet.insideFloor : undefined,
+        arrivalProgress:
+          typeof packet.arrivalProgress === 'number' ? packet.arrivalProgress : undefined,
+        chatMessage:
+          packet.chatMessage === null || typeof packet.chatMessage === 'string'
+            ? (packet.chatMessage as string | null)
+            : undefined,
+        chatSentAtMs: typeof packet.chatSentAtMs === 'number' ? packet.chatSentAtMs : undefined,
+        isHumanControlled:
+          typeof packet.isHumanControlled === 'boolean' ? packet.isHumanControlled : undefined,
+        updatedMs: typeof packet.updatedMs === 'number' ? packet.updatedMs : Date.now(),
+      };
+      const previous = livePlayersRef.current.get(playerId);
+      livePlayersRef.current.set(playerId, { ...previous, ...pose });
+      applyLivePlayerPose(simRef.current, pose, localPlayerIdRef.current);
+    };
+
+    const notifyUi = () => {
+      const now = Date.now();
+      if (now - lastLiveUiMsRef.current < 250) return;
+      lastLiveUiMsRef.current = now;
+      onRemoteUpdateRef.current?.();
+    };
+
+    const unsubscribe = backend.onPlayerEvent((message) => {
+      const type = message.type;
+      if (type === 'player:snapshot') {
+        const players = Array.isArray(message.players) ? message.players : [];
+        for (const packet of players) applyPacket(packet);
+        notifyUi();
+        return;
+      }
+      if (type === 'player:upsert' || type === 'player:move') {
+        applyPacket(message.player ?? message.delta);
+        notifyUi();
+        return;
+      }
+      if (type === 'player:correction') {
+        const packet = (message.player ?? {}) as Record<string, unknown>;
+        const localId = localPlayerIdRef.current;
+        if (localId && packet.playerId === localId) {
+          const local = simRef.current.players.find((player) => player.playerId === localId);
+          if (local && typeof packet.x === 'number' && typeof packet.z === 'number') {
+            local.x = packet.x;
+            local.z = packet.z;
+            local.netX = packet.x;
+            local.netZ = packet.z;
+            local.vx = 0;
+            local.vz = 0;
+            notifyUi();
+          }
+        }
+        return;
+      }
+      if (type === 'player:leave') {
+        const playerId = typeof message.playerId === 'string' ? message.playerId : '';
+        if (!playerId) return;
+        const pose = livePlayersRef.current.get(playerId);
+        if (pose) {
+          pose.isHumanControlled = false;
+          pose.updatedMs = Date.now();
+          applyLivePlayerPose(simRef.current, pose, localPlayerIdRef.current);
+        }
+        notifyUi();
+        return;
+      }
+      if (type === 'player:removed') {
+        const playerId = typeof message.playerId === 'string' ? message.playerId : '';
+        if (!playerId) return;
+        livePlayersRef.current.delete(playerId);
+        if (playerId === localPlayerIdRef.current) {
+          onPlayerKickedRef.current?.('Your player record was removed by an administrator.');
+        } else {
+          removeRemotePlayer(simRef.current, playerId, localPlayerIdRef.current);
+        }
+        notifyUi();
+        return;
+      }
+      if (type === 'player:kicked') {
+        const reason = typeof message.reason === 'string' ? message.reason : '';
+        onPlayerKickedRef.current?.(reason || 'Removed from Play Mode by an administrator.');
+        return;
+      }
+      if (type === 'player:banned') {
+        const reason = typeof message.reason === 'string' ? message.reason : '';
+        void backend.signOut();
+        setStatus((prev) => ({ ...prev, banNotice: reason || 'This account has been banned from campus.' }));
+      }
+    });
+
+    backend.requestPlayerSnapshot();
+    return unsubscribe;
   }, [simRef]);
 
   // ---------------------------------------------------------------- builds
@@ -465,7 +655,7 @@ export function useCampusFirebaseSync(
           otherPlayerId: str(doc.data.otherPlayerId, otherUid),
           status: (doc.data.status as FriendEntry['status']) || 'pending',
           requesterUid: str(doc.data.requestedBy),
-          online: false,
+          online: onlineUidsRef.current.has(otherUid),
           lastSeenMs: num(doc.data.updatedMs, 0),
         };
       });
@@ -530,6 +720,91 @@ export function useCampusFirebaseSync(
       },
     );
   }, [status.user?.uid]);
+
+  // ----------------------------------------------------------- admin lists
+
+  useEffect(() => {
+    if (!status.isAdmin) {
+      setStatus((prev) =>
+        prev.rolesList.length === 0 && prev.bansList.length === 0
+          ? prev
+          : { ...prev, rolesList: [], bansList: [] },
+      );
+      return;
+    }
+    const unsubRoles = backend.subscribe(
+      { collection: 'campus_roles', limit: 200 },
+      (docs) => {
+        const rolesList: CampusRoleEntry[] = docs.map((doc) => ({
+          uid: str(doc.data.uid, doc.id),
+          email: str(doc.data.email),
+          role: 'admin',
+          grantedBy: str(doc.data.grantedBy),
+        }));
+        setStatus((prev) => ({ ...prev, rolesList }));
+      },
+    );
+    const unsubBans = backend.subscribe(
+      { collection: 'campus_bans', limit: 200 },
+      (docs) => {
+        const bansList: CampusBanEntry[] = docs.map((doc) => ({
+          uid: str(doc.data.uid, doc.id),
+          email: str(doc.data.email),
+          reason: str(doc.data.reason, 'Campus rules violation'),
+          bannedBy: str(doc.data.bannedBy),
+        }));
+        setStatus((prev) => ({ ...prev, bansList }));
+      },
+    );
+    return () => {
+      unsubRoles();
+      unsubBans();
+    };
+  }, [status.isAdmin]);
+
+  // ------------------------------------------------------- friend presence
+
+  useEffect(() => {
+    const myUid = status.user?.uid;
+    if (!myUid) {
+      alertedFriendsRef.current.clear();
+      return;
+    }
+    const now = Date.now();
+    const onlineUids = new Set(
+      status.remotePlayers
+        .filter(
+          (player) =>
+            player.isHumanControlled &&
+            player.ownerUid &&
+            player.ownerUid !== 'guest' &&
+            now - player.updatedMs < 120_000,
+        )
+        .map((player) => player.ownerUid),
+    );
+    for (const uid of alertedFriendsRef.current) {
+      if (!onlineUids.has(uid)) alertedFriendsRef.current.delete(uid);
+    }
+    const friend = status.friendships.find(
+      (entry) =>
+        entry.status === 'accepted' &&
+        onlineUids.has(entry.otherUid) &&
+        !alertedFriendsRef.current.has(entry.otherUid),
+    );
+    if (!friend) return;
+    const player = status.remotePlayers.find((entry) => entry.ownerUid === friend.otherUid);
+    if (!player) return;
+    alertedFriendsRef.current.add(friend.otherUid);
+    setStatus((prev) => ({
+      ...prev,
+      onlineFriendAlert: {
+        uid: friend.otherUid,
+        name: friend.otherName || player.name,
+        playerId: player.playerId,
+        atMs: Date.now(),
+      },
+    }));
+  }, [status.friendships, status.remotePlayers, status.user?.uid]);
 
   // ------------------------------------------------------------------ world
 
@@ -822,12 +1097,35 @@ export function useCampusFirebaseSync(
     const localPlayer = simRef.current.players.find((p) => p.playerId === pid);
     if (!localPlayer) return;
 
-    const socket = backend.rawSocket;
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(
-        JSON.stringify({
-          type: 'player:move',
+    const now = Date.now();
+    const signature = JSON.stringify({
+      name: localPlayer.name,
+      role: localPlayer.role,
+      outfitId: localPlayer.outfitId,
+      appearance: localPlayer.appearance,
+      personality: localPlayer.personality,
+    });
+    if (
+      now - lastLiveUpsertMsRef.current >= 12_000 ||
+      signature !== lastLiveUpsertSigRef.current
+    ) {
+      const sent = backend.sendPlayerMessage({
+        type: 'player:upsert',
+        player: {
           playerId: pid,
+          activeSessionId: clientIdRef.current,
+          name: localPlayer.name,
+          gender: localPlayer.gender,
+          age: localPlayer.age,
+          birthday: localPlayer.birthday,
+          orientation: localPlayer.orientation,
+          role: localPlayer.role,
+          roleNo: localPlayer.roleNo,
+          lifeGoalEn: localPlayer.lifeGoalEn,
+          lifeGoalNo: localPlayer.lifeGoalNo,
+          mbti: localPlayer.personality.mbti,
+          ownerUid: backend.currentUser?.uid ?? 'guest',
+          isHumanControlled: localPlayer.isHumanControlled,
           x: Math.round(localPlayer.x * 100) / 100,
           z: Math.round(localPlayer.z * 100) / 100,
           facing: Math.round(localPlayer.facing * 100) / 100,
@@ -835,13 +1133,37 @@ export function useCampusFirebaseSync(
           carSpeed: Math.round((localPlayer.carSpeed || 0) * 100) / 100,
           activity: localPlayer.activity,
           activityTargetId: localPlayer.activityTargetId,
+          insideFloor: localPlayer.insideFloor ?? 0,
           arrivalProgress: Math.round(localPlayer.arrivalProgress * 100) / 100,
-          isHumanControlled: localPlayer.isHumanControlled,
-        }),
-      );
+          chatMessage: localPlayer.chatMessage,
+          chatSentAtMs: localPlayer.chatSentAtMs,
+          outfitId: localPlayer.outfitId,
+          appearance: localPlayer.appearance,
+          personality: localPlayer.personality,
+          needs: localPlayer.needs,
+        },
+      });
+      if (sent) {
+        lastLiveUpsertMsRef.current = now;
+        lastLiveUpsertSigRef.current = signature;
+      }
     }
 
-    const now = Date.now();
+    backend.sendPlayerMessage({
+      type: 'player:move',
+      playerId: pid,
+      x: Math.round(localPlayer.x * 100) / 100,
+      z: Math.round(localPlayer.z * 100) / 100,
+      facing: Math.round(localPlayer.facing * 100) / 100,
+      jumpY: Math.round((localPlayer.jumpY || 0) * 100) / 100,
+      carSpeed: Math.round((localPlayer.carSpeed || 0) * 100) / 100,
+      activity: localPlayer.activity,
+      activityTargetId: localPlayer.activityTargetId,
+      insideFloor: localPlayer.insideFloor ?? 0,
+      arrivalProgress: Math.round(localPlayer.arrivalProgress * 100) / 100,
+      isHumanControlled: localPlayer.isHumanControlled,
+    });
+
     const activityChanged = lastSyncedActivityRef.current !== localPlayer.activity;
     if (activityChanged || now - lastCheckpointMsRef.current >= 3500) {
       lastSyncedActivityRef.current = localPlayer.activity;
@@ -1018,6 +1340,8 @@ export function useCampusFirebaseSync(
     try {
       await backend.deleteDoc('campus_players', safeId);
       createdPlayerIdsRef.current.delete(safeId);
+      livePlayersRef.current.delete(safeId);
+      backend.sendPlayerMessage({ type: 'player:removed', playerId: safeId });
       return true;
     } catch {
       return false;
@@ -1025,68 +1349,80 @@ export function useCampusFirebaseSync(
   }, []);
 
   const adminMovePlayer = useCallback(async (playerId: string, x: number, z: number) => {
-    const safeId = playerId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
     try {
-      await backend.updateDoc('campus_players', safeId, {
-        x: Math.round(x * 100) / 100,
-        z: Math.round(z * 100) / 100,
-        activity: 'walking',
-      });
+      await backend.movePlayer(playerId, x, z);
       return true;
-    } catch {
+    } catch (err) {
+      setStatus((prev) => ({
+        ...prev,
+        syncError: err instanceof Error ? err.message : 'Player move failed',
+      }));
       return false;
     }
   }, []);
 
   const adminKickPlayer = useCallback(async (playerId: string, reason: string) => {
-    const safeId = playerId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
     try {
-      await backend.setDoc('campus_kicks', safeId, {
-        playerId: safeId,
-        reason: reason.slice(0, 160),
-        kickedAtMs: Date.now(),
-      });
-      await backend.updateDoc('campus_players', safeId, {
-        isHumanControlled: false,
-        activity: 'npc_takeover',
-      });
+      await backend.kickPlayer(playerId, reason.slice(0, 200));
       return true;
-    } catch {
+    } catch (err) {
+      setStatus((prev) => ({
+        ...prev,
+        syncError: err instanceof Error ? err.message : 'Kick failed',
+      }));
       return false;
     }
   }, []);
 
   const adminBanAccount = useCallback(async (uid: string, reason: string) => {
     try {
-      await backend.setDoc('campus_bans', uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80), {
-        uid,
-        reason: reason.slice(0, 160),
-        bannedAtMs: Date.now(),
-      });
+      await backend.banUser(uid, reason.slice(0, 200) || 'Campus rules violation');
       return true;
-    } catch {
+    } catch (err) {
+      setStatus((prev) => ({
+        ...prev,
+        syncError: err instanceof Error ? err.message : 'Ban failed',
+      }));
       return false;
     }
   }, []);
 
   const adminUnbanAccount = useCallback(async (uid: string) => {
     try {
-      await backend.deleteDoc('campus_bans', uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80));
+      await backend.unbanUser(uid);
       return true;
-    } catch {
+    } catch (err) {
+      setStatus((prev) => ({
+        ...prev,
+        syncError: err instanceof Error ? err.message : 'Unban failed',
+      }));
       return false;
     }
   }, []);
 
   const adminSetRole = useCallback(async (uid: string, _email: string, grant: boolean) => {
     try {
-      await backend.setDoc('campus_roles', uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80), {
-        uid,
-        role: grant ? 'admin' : 'player',
-      });
+      await backend.setUserAdmin(uid, grant);
       return true;
-    } catch {
+    } catch (err) {
+      setStatus((prev) => ({
+        ...prev,
+        syncError: err instanceof Error ? err.message : 'Role update failed',
+      }));
       return false;
+    }
+  }, []);
+
+  const adminRunBackup = useCallback(async () => {
+    try {
+      const result = await backend.runBackup();
+      return result;
+    } catch (err) {
+      setStatus((prev) => ({
+        ...prev,
+        syncError: err instanceof Error ? err.message : 'Backup failed',
+      }));
+      return { ok: false, file: null };
     }
   }, []);
 
@@ -1147,6 +1483,7 @@ export function useCampusFirebaseSync(
   // ------------------------------------------------------------------- auth
 
   const signInHost = useCallback(async () => {
+    backend.lastAuthError = null;
     setStatus((prev) => ({ ...prev, syncError: null }));
     const started = await backend.startGoogleSignIn();
     if (!started) {
@@ -1159,14 +1496,21 @@ export function useCampusFirebaseSync(
   }, []);
 
   const signInApple = useCallback(async () => {
-    setStatus((prev) => ({
-      ...prev,
-      syncError: 'Apple sign-in is not available on this server yet. Use email and password.',
-    }));
+    backend.lastAuthError = null;
+    setStatus((prev) => ({ ...prev, syncError: null }));
+    const started = await backend.startAppleSignIn();
+    if (!started) {
+      setStatus((prev) => ({
+        ...prev,
+        syncError:
+          'Apple sign-in is not configured on this server. Use email and password, or ask the admin to set the APPLE_* variables.',
+      }));
+    }
   }, []);
 
   const signUpWithPassword = useCallback(
     async (opts: { username: string; email: string; password: string; displayName?: string }) => {
+      backend.lastAuthError = null;
       setStatus((prev) => ({ ...prev, syncError: null }));
       try {
         return await backend.signUp(opts);
@@ -1182,6 +1526,7 @@ export function useCampusFirebaseSync(
   );
 
   const signInWithPassword = useCallback(async (identifier: string, password: string) => {
+    backend.lastAuthError = null;
     setStatus((prev) => ({ ...prev, syncError: null }));
     try {
       return await backend.signIn(identifier, password);
@@ -1195,12 +1540,53 @@ export function useCampusFirebaseSync(
   }, []);
 
   const resetPasswordByIdentifier = useCallback(async (identifier: string) => {
-    await backend.requestPasswordReset(identifier);
-    return 'If that account exists, its sessions have been cleared. Sign in again with your password.';
+    const result = await backend.requestPasswordReset(identifier);
+    setStatus((prev) => ({ ...prev, authNotice: backend.lastAuthNotice ?? prev.authNotice }));
+    if (result.devLink) {
+      return `Email delivery is not configured on this server. Open this local reset link: ${result.devLink}`;
+    }
+    return result.sent
+      ? 'If that account exists, a password reset link is on its way. Check your inbox and spam folder.'
+      : 'If that account exists, a reset link has been created. Check your inbox; if nothing arrives, ask the administrator to configure email delivery.';
   }, []);
 
-  const resendVerificationEmail = useCallback(async () => false, []);
-  const refreshAuthUser = useCallback(async () => Boolean(backend.currentUser), []);
+  const confirmPasswordReset = useCallback(async (token: string, password: string) => {
+    const user = await backend.confirmPasswordReset(token, password);
+    setStatus((prev) => ({
+      ...prev,
+      pendingResetToken: null,
+      authNotice: backend.lastAuthNotice ?? prev.authNotice,
+      syncError: null,
+    }));
+    return user;
+  }, []);
+
+  const clearPendingResetToken = useCallback(() => {
+    backend.clearPendingResetToken();
+    setStatus((prev) => ({ ...prev, pendingResetToken: null }));
+  }, []);
+
+  const clearAuthNotice = useCallback(() => {
+    backend.lastAuthNotice = null;
+    setStatus((prev) => ({ ...prev, authNotice: null }));
+  }, []);
+
+  const resendVerificationEmail = useCallback(async () => {
+    const result = await backend.resendVerification();
+    setStatus((prev) => ({ ...prev, authNotice: backend.lastAuthNotice ?? prev.authNotice }));
+    return Boolean(result.sent || result.devLink || result.alreadyVerified);
+  }, []);
+
+  const refreshAuthUser = useCallback(async () => {
+    const user = await backend.refreshUser();
+    setStatus((prev) => ({
+      ...prev,
+      user,
+      isAdmin: Boolean(user?.isAdmin),
+      authNotice: backend.lastAuthNotice ?? prev.authNotice,
+    }));
+    return Boolean(user?.emailVerified);
+  }, []);
 
   const signOutHost = useCallback(async () => {
     await backend.signOut();
@@ -1218,6 +1604,23 @@ export function useCampusFirebaseSync(
 
   const dismissFriendAlert = useCallback(() => {
     setStatus((prev) => ({ ...prev, onlineFriendAlert: null }));
+  }, []);
+
+  // Tell the relay when this tab leaves Play Mode so other clients stop
+  // treating the avatar as a live human-controlled player immediately.
+  useEffect(() => {
+    if (!localPlayerId) return;
+    const player = simRef.current.players.find((candidate) => candidate.playerId === localPlayerId);
+    if (player && !player.isHumanControlled) {
+      backend.sendPlayerMessage({ type: 'player:leave', playerId: localPlayerId });
+    }
+  }, [localPlayerId, playModeActive, simRef]);
+
+  useEffect(() => {
+    return () => {
+      const playerId = localPlayerIdRef.current;
+      if (playerId) backend.sendPlayerMessage({ type: 'player:leave', playerId });
+    };
   }, []);
 
   // Keep the local player's control flag in sync with Play Mode.
@@ -1270,6 +1673,10 @@ export function useCampusFirebaseSync(
     adminDeleteChat,
     adminDeleteNote,
     adminDeleteStory,
+    adminRunBackup,
+    confirmPasswordReset,
+    clearPendingResetToken,
+    clearAuthNotice,
     resetChatSessionStart,
   };
 }

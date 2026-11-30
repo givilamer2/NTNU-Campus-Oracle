@@ -15,6 +15,8 @@ interface TitleScreenProps {
   signingIn?: boolean;
   /** Sign-in error to show inline on the greeting page. */
   authError?: string | null;
+  /** Verification / password-reset notice from an email link. */
+  authNotice?: string | null;
   themeTokens: CampusThemeTokens;
 }
 
@@ -47,6 +49,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   accountName = null,
   signingIn = false,
   authError = null,
+  authNotice = null,
   themeTokens,
 }) => {
   const [name, setName] = useState('');
@@ -112,6 +115,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             className="text-[11px] font-bold text-rose-700 leading-snug text-center"
           >
             {authError}
+          </p>
+        )}
+
+        {authNotice && (
+          <p
+            role="status"
+            className="text-[11px] font-bold text-emerald-800 leading-snug text-center break-words"
+          >
+            {authNotice}
           </p>
         )}
 

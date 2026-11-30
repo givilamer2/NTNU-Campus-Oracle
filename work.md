@@ -14,23 +14,29 @@ Update this file instead of keeping a separate handover document.
 
 ```
 Browser
-  │  HTTPS + WSS
+  │  HTTPS + WSS (token in the WS query string)
   ▼
 Caddy (:443, automatic TLS)  ──►  Bun + Express container (:3000)
                                      │
-                                     ├── /api/auth/*    scrypt passwords, session tokens
-                                     ├── /api/docs/*    document CRUD
-                                     ├── /api/admin/*   admin-only operations
-                                     ├── /ws            doc:change events + player relay
+                                     ├── /api/auth/*    scrypt, sessions, email tokens,
+                                     │                 Google/Apple OAuth, rate limits
+                                     ├── /api/docs/*    document CRUD + scoped reads
+                                     ├── /api/admin/*   roles, bans, kicks, moves, backups
+                                     ├── /api/npc/*     Gemma 4 or local campus brain
+                                     ├── /ws            scoped doc:change + player relay
                                      └── SQLite  /var/lib/ntnu-campus/db/campus.sqlite
                                                  (50 GB OCI block volume)
 ```
 
-**Firebase is fully removed.** No Firestore, no RTDB, no Firebase Auth, no Google identity
-dependency. The `firebase` package is uninstalled and all rules/config files are deleted.
+**Firebase is fully removed.** No Firestore, no RTDB, no Firebase Auth, no Google
+identity dependency. The `firebase` package is uninstalled and all rules/config
+files are deleted.
 
-**Nakama is NOT deployed.** `infra/nakama/runtime.ts` and `compose.yaml` exist and are unit-tested,
-but nothing starts them and the browser never contacts them. See "Open decisions".
+**The native relay is the realtime backend.** `server/player-relay.ts` validates
+movement speed, sends corrections, publishes 10 Hz area-of-interest snapshots,
+and handles leave/kick/ban events. The browser consumes those packets instead of
+ignoring them. Nakama remains an optional local prototype, not a production
+dependency.
 
 ### Infrastructure
 
@@ -41,6 +47,7 @@ but nothing starts them and the browser never contacts them. See "Open decisions
 | Boot volume | 50 GB |
 | Data volume | 50 GB, `/dev/oracleoci/oraclevdb` → `/var/lib/ntnu-campus` |
 | Terraform state | OCI bucket `ntnu-campus-tfstate` |
+| Backups | Daily local snapshots + on-demand GitHub Actions → OCI Object Storage |
 | Always Free usage | 2/4 OCPU, 50/200 GB storage — within limits |
 
 Both the instance and the data volume have `prevent_destroy`.
@@ -53,9 +60,15 @@ Both the instance and the data volume have `prevent_destroy`.
 
 - GitHub Actions workflow `.github/workflows/deploy.yml` builds an ARM64 image, pushes to GHCR,
   applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
-- **Push-triggered runs conclude `action_required` with no jobs.** Always dispatch manually:
-  `gh workflow run deploy.yml --ref deploy`
-- Read-only Always Free audit: `gh workflow run deploy.yml --ref deploy -f audit_only=true`
+- Push-triggered deploys are working again (verified by runs `46322938342`,
+  `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
+- Read-only Always Free audit: `gh workflow run deploy.yml --ref deploy -f audit_only=true`.
+- `.github/workflows/backup.yml` creates a consistent SQLite backup inside the
+  container, copies it off the VM, and uploads it to OCI Object Storage. Run it
+  with `gh workflow run backup.yml --ref deploy`. GitHub only executes `schedule`
+  workflows from the default branch, and `main` is intentionally frozen, so the
+  schedule is latent until that policy changes; the VM's own daily snapshots
+  remain active through `server/backups.ts`.
 
 ### Blockers found and fixed
 
@@ -74,113 +87,128 @@ Both the instance and the data volume have `prevent_destroy`.
 
 4. **Frozen lockfile mismatch.** Removing the `firebase` package required regenerating `bun.lock`.
 
-### Gameplay fixes
+5. **Push-triggered runs used to conclude `action_required`.** No longer reproducible on the
+   current repository; recent push runs execute all jobs and deploy successfully.
 
-- **Movement jitter.** `stepHumanPlayers` ran inside the fixed 20 Hz simulation loop, so the avatar
-  and its 1:1 camera follow moved in visible 50 ms jumps. It now runs every rendered frame with
-  `dt`; `stepSimulation` (NPCs/world) keeps its deterministic fixed step.
-- **Remote avatar rubber-banding.** The Firestore listener re-ran on any player doc change and
-  unconditionally adopted the (up to 3.5 s stale) checkpoint position. `mergeRemotePlayers` now
-  takes `preferLiveNet` so a live RTDB/WebSocket pose wins while a live transport is connected.
-- **Mobile joystick locked to one direction.** Opening a setup modal unmounted the pad mid-drag and
-  nothing cleared the latched vector. The pad now resets on modal open, on unmount, and on a global
-  `pointerup`/`pointercancel`/`blur` filtered to the owning pointer.
-- **No one-finger pan in third person.** Play Mode sets `enablePan = false` while the touch mode was
-  still `ONE: PAN`, which OrbitControls treats as a no-op. The gesture mode is now applied every
-  frame so Play Mode always gets `ONE: ROTATE`.
-
-### Backend migration (Firebase → local)
+### Backend
 
 | Concern | Implementation |
 |---|---|
-| Storage | `server/db.ts` — one `documents` table keyed by `(collection, id)`, JSON1 queries |
-| Auth | `server/auth.ts` — scrypt passwords, opaque 30-day session tokens, server-side ownership |
+| Storage | `server/db.ts` — documents, users, sessions, OAuth codes, email tokens, bans, kicks |
+| Auth | `server/auth.ts` — scrypt passwords, opaque 30-day sessions, verified email tokens |
 | REST | `server/api.ts` — `/api/docs/:collection[/:id]`, `/api/auth/*`, `/api/admin/*` |
-| Realtime | `server/realtime.ts` — `doc:change` events over the existing `/ws` socket |
-| Google (optional) | `server/google-oauth.ts` — plain OAuth 2.0/OIDC, off unless configured |
-| Client | `src/services/localBackend.ts`; `useCampusFirebaseSync.ts` keeps its old public API |
+| Realtime docs | `server/realtime.ts` — scoped `doc:change` events over `/ws` |
+| Realtime players | `server/player-relay.ts` — validation, corrections, AOI snapshots |
+| Google OAuth | `server/google-oauth.ts` — plain OAuth 2.0/OIDC, off unless configured |
+| Apple OAuth | `server/apple-oauth.ts` — ES256 client secret, repeat-login email mapping |
+| OIDC verification | `server/oidc.ts` — RS256 JWKS signature, issuer, audience, expiry |
+| Email | `server/mailer.ts` — Resend or SMTP, dev links outside production |
+| Rate limiting | `server/rate-limit.ts` — auth, guest writes, NPC dialogue |
+| Backups | `server/backups.ts` + `server/backup-cli.ts` — VACUUM INTO + retention |
+| Local NPC fallback | `server/local-npc.ts` — bilingual dialogue when no Gemini key |
 
-Runs on `node:sqlite` in dev and `bun:sqlite` in the production image.
+Security fixes in this pass:
 
-**Data safety verified:** the volume is only formatted when `blkid` reports no filesystem. An account
-and player document created before a redeploy were still present afterwards.
+- Admin prompts/roles now actually update the `users` table; the old client only wrote
+  a cosmetic `campus_roles` document.
+- Bans delete no longer leave a usable session unnoticed: REST and WS both reject,
+  the client is told why, and unban invalidates old sessions.
+- Kicks are enforced server-side, not just by a client-written document.
+- Friend requests can be accepted by the recipient and inbox messages marked read
+  by the recipient; the previous owner-only rule blocked both.
+- `campus_worlds` is writable by every player instead of only the first writer.
+- Inbox/friendship document queries and change-feed events are scoped to participants.
+- SQL filter operators are validated before use.
+- Guest play is allowed only on public sandbox collections and is rate-limited.
+- Admin moves send a `player:correction` so the target client actually moves.
 
-### Greeting page
+### Gameplay and client
 
-- Sign-in button for returning players, inline auth errors, and a "Play as Creator — no account
-  needed" entry that skips character creation entirely.
+- **Live relay consumed.** `localBackend` now dispatches `player:*` packets. The sync hook
+  applies snapshots/corrections, removes departed players, and reacts to kick/ban events.
+- **Realtime poses win.** Document checkpoints are merged with live packets without rewinding
+  an avatar to a stale position.
+- **20 Hz client → 10 Hz AOI server snapshots.** At 250 synthetic players in one 115-unit
+  radius the server used ~42% of one CPU and ~305 MB RSS, with zero failed connections and
+  zero corrections.
+- **Friend presence** is derived from live player docs and raises the online toast.
+- **Admin panel** now receives roles/bans lists, can grant/revoke admin, ban/unban, kick,
+  move a player, and run a database backup.
+- **Email lifecycle UI**: sign-up notices, resend verification, reset-link confirmation,
+  and inline success/error messages.
+- **Guest play** works without an account for players, builds, chats, notes, and stories.
+- **PWA install button** is now actually rendered on the greeting page.
 
----
+### Browser verification
 
-## Verification status
+Verified in headless Chromium against a fresh local server:
+
+- Greeting page, title, responsive 390×844 layout (no horizontal overflow).
+- Sign-up → verification notice → verification link → verified account.
+- Password reset request → new-password form → sign-in with the new password.
+- Guest "Enter Campus" with no account, no 401s.
+- Character creation → Play Mode → movement packets.
+- Two simultaneous players: live snapshots reached the other browser and positions changed.
+- Admin panel: roles/bans lists, move (target received a correction), kick (target left
+  Play Mode with the admin feedback banner).
+- Friend online toast appeared when a second signed-in friend entered Play Mode.
+- Local NPC dialogue fallback worked with no `GEMINI_API_KEY`.
+
+### Verification status
 
 | Check | Result |
 |---|---|
 | `bun run lint` (`tsc --noEmit`) | clean |
-| `bunx tsx --test src/sim/sim.test.ts` | 28/28 pass |
+| `bun run test` | 41/41 pass |
 | `bun run build` (`vite build`) | succeeds |
-| `terraform validate` | succeeds |
-| Production signup → write → query | works |
-| Unauthenticated write rejected | works |
-| Data survives redeploy | verified |
-| Browser UI end-to-end | **not verified** — browser tooling was unavailable |
+| Production Bun smoke test | health, index, NPC fallback, backup CLI |
+| Terraform validate | infrastructure unchanged; not re-run in this pass |
+| 250 synthetic players | 0 failures, ~2.4k messages/s, ~42% CPU |
+| Browser UI end-to-end | verified locally |
+| Real Google/Apple provider round trip | not tested — no credentials configured |
+
+---
+
+## Configuration
+
+### Optional secrets / variables
+
+| Name | Purpose |
+|---|---|
+| `GEMINI_API_KEY` | Gemma 4 NPC dialogue; local brain is used when absent |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google sign-in |
+| `APPLE_CLIENT_ID` + `APPLE_CLIENT_SECRET` or `APPLE_TEAM_ID`/`APPLE_KEY_ID`/`APPLE_PRIVATE_KEY` | Apple sign-in |
+| `RESEND_API_KEY` or `SMTP_URL` / `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS` | Verification/reset email |
+| `MAIL_FROM` | From header for verification/reset email |
+| `OCI_BACKUP_BUCKET` | Optional dedicated backup bucket (defaults to `OCI_STATE_BUCKET`) |
+| `BACKUP_OCI_PREFIX` | Object prefix, default `ntnu-campus-backups` |
+
+### Operations
+
+```bash
+bun run dev                                # local dev server
+bun run test                               # 41 tests
+bun scripts/load-test.mjs --players 250 --spread   # relay load test
+bun scripts/import-firebase.mjs --input export.json --db data/campus.sqlite
+gh workflow run deploy.yml --ref deploy
+gh workflow run backup.yml --ref deploy
+```
 
 ---
 
 ## TODO
 
-### High priority
-
-- [ ] **Back up the SQLite database.** Nothing snapshots the data volume. Add a cron
-      `sqlite3 .backup` to OCI Object Storage before real players join. This is the single biggest
-      risk right now — a lost volume means lost accounts.
-- [ ] **Verify the game in a real browser.** The client is verified by type-check, build, and API
-      contract only. Sign in, create a character, walk around, open the wardrobe, and confirm the
-      mobile controls on a phone.
-- [ ] **Decide the realtime backend** (see Open decisions).
-
-### Medium priority
-
-- [ ] Enable self-hosted Google sign-in: set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` as
-      Actions secrets. Redirect URI is
-      `https://ntnucampus.duckdns.org/api/auth/google/callback`. No Firebase console needed.
-- [ ] Set `GEMINI_API_KEY` as an Actions secret to enable Gemma NPC dialogue
-      (`/api/health` currently reports `gemmaConfigured:false`).
-- [ ] Fix push-triggered workflow runs concluding `action_required`, so deploys do not need manual
-      dispatch.
-- [ ] Add rate limiting to `/api/auth/*` — currently unlimited password attempts.
-
-### Low priority
-
-- [ ] Migrate existing Firebase accounts. Password hashes cannot be exported, so players must
-      re-register; profiles could be imported from the untouched Firebase data if wanted.
-- [ ] Split the 3.5 s player checkpoint write into a cheap position-only update plus a
-      low-frequency profile write, to cut write volume.
-- [ ] Load-test to establish a real concurrency number instead of guessing.
-
----
-
-## Open decisions
-
-**Realtime backend.** Movement currently goes through the in-memory `livePlayers` map in
-`server.ts` — the same single-process design as before the migration. The authoritative-match model
-in `infra/nakama/runtime.ts` (server-side movement validation, area-of-interest filtering, tick-based
-simulation) is what an MMO actually needs, but it is not wired up.
-
-| Option | Effort | Ceiling |
-|---|---|---|
-| Stay on SQLite + in-memory relay | none | ~200 concurrent players |
-| Deploy Nakama alongside, realtime only | medium | high |
-| Full Nakama + Postgres | large | highest |
-
-`compose.yaml` already runs Nakama + Postgres 16.6 locally, so option 2 is the cheapest path to the
-MMO movement model.
+- [ ] Configure real Google/Apple OAuth and email delivery when credentials are available.
+- [ ] Set `GEMINI_API_KEY` if Gemma 4 quality is preferred over the local brain.
+- [ ] Optionally deploy Nakama if the game outgrows the single-process relay.
+- [ ] Migrate Firebase player profiles with `scripts/import-firebase.mjs` if the old
+      exported data is still available. Passwords cannot be exported; players re-register.
 
 ---
 
 ## Conventions
 
 - Commit and push to `deploy`; never touch `main`.
-- Deploy with `gh workflow run deploy.yml --ref deploy`.
+- Deploy with `gh workflow run deploy.yml --ref deploy` (push deploys also work).
 - Never put firewall or volume setup in `cloud-init.yaml.tftpl` (forces instance replacement).
 - Never ask for secrets in chat; configure them through GitHub or provider UI.

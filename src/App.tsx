@@ -8,6 +8,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PeopleSearch } from './components/PeopleSearch';
 import { PlayerSetupModal } from './components/PlayerSetupModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { PlayModeControls } from './components/PlayModeControls';
 import { SocialFriendsModal } from './components/SocialFriendsModal';
 import { StoriesDrawer } from './components/StoriesDrawer';
@@ -95,6 +96,7 @@ function CampusSimulatorApp() {
 
   // Gemma 4 Live Dialogue state
   const [gemmaConfigured, setGemmaConfigured] = useState(false);
+  const [gemmaFallback, setGemmaFallback] = useState(false);
   const [gemmaModel, setGemmaModel] = useState<GemmaModelId>('gemma-4-26b-a4b-it');
   const [gemmaBusyNpcId, setGemmaBusyNpcId] = useState<string | null>(null);
   const [gemmaError, setGemmaError] = useState<string | null>(null);
@@ -174,8 +176,12 @@ function CampusSimulatorApp() {
     (accountPlayer: HumanPlayerState) => {
       setLocalPlayerId(accountPlayer.playerId);
       setSetupModalOpen(false);
-      // Stay in Creator Mode by default so user enters Play Mode explicitly when ready
+      // Enter the campus in Creator Mode with the saved character so the
+      // top-bar Play button can resume it. Just loading localPlayerId on the
+      // title screen left returning players with no way to resume.
       setPlayerHumanControl(simRef.current, accountPlayer.playerId, false);
+      setIsPlaying(true);
+      document.body.dataset.state = 'playing';
       showFeedback(`Loaded character ${accountPlayer.name} — click Play anytime!`);
       handleHudTick();
     },
@@ -254,6 +260,10 @@ function CampusSimulatorApp() {
     adminDeleteChat,
     adminDeleteNote,
     adminDeleteStory,
+    adminRunBackup,
+    confirmPasswordReset,
+    clearPendingResetToken,
+    clearAuthNotice,
     resetChatSessionStart,
   } = useCampusFirebaseSync(
     simRef,
@@ -270,6 +280,17 @@ function CampusSimulatorApp() {
 
   const modalBlocking =
     setupModalOpen || wardrobeOpen || friendsOpen || authModalOpen || adminPanelOpen;
+
+  // A loaded account character may still carry isHumanControlled=true from a
+  // previous tab. Clear it in Creator Mode so remote clients do not treat it as
+  // a live player until this session actually enters Play Mode.
+  useEffect(() => {
+    if (!localPlayerId || playModeActive) return;
+    const player = simRef.current.players.find((candidate) => candidate.playerId === localPlayerId);
+    if (!player?.isHumanControlled) return;
+    const updated = setPlayerHumanControl(simRef.current, localPlayerId, false);
+    if (updated) void publishOrUpdatePlayer(updated);
+  }, [localPlayerId, playModeActive, publishOrUpdatePlayer]);
 
   // Fetch & sync live Ålesund weather from Open-Meteo every 10 min when enabled
   useEffect(() => {
@@ -309,7 +330,8 @@ function CampusSimulatorApp() {
     const controller = new AbortController();
     void fetchGemmaHealth(controller.signal)
       .then((h) => {
-        setGemmaConfigured(h.gemmaConfigured);
+        setGemmaConfigured(h.dialogueAvailable);
+        setGemmaFallback(h.provider === 'local');
         setGemmaModel(h.defaultModel);
       })
       .catch(() => {
@@ -317,6 +339,11 @@ function CampusSimulatorApp() {
       });
     return () => controller.abort();
   }, []);
+
+  // A reset link opens the confirm form automatically.
+  useEffect(() => {
+    if (fbStatus.pendingResetToken) setAuthModalOpen(true);
+  }, [fbStatus.pendingResetToken]);
 
   // Auto-dismiss friend online toast after 6s
   useEffect(() => {
@@ -1154,15 +1181,21 @@ function CampusSimulatorApp() {
       />
 
       {!isPlaying ? (
-        <TitleScreen
-          onStart={handleStart}
-          onStartCreatorMode={handleStartCreatorMode}
-          onSignIn={() => setAuthModalOpen(true)}
-          accountName={fbStatus.user?.displayName || fbStatus.user?.email || null}
-          signingIn={!fbStatus.authReady}
-          authError={fbStatus.syncError}
-          themeTokens={themeTokens}
-        />
+        <>
+          <div className="fixed top-3 right-3 z-40 pointer-events-auto">
+            <PWAInstallButton themeTokens={themeTokens} />
+          </div>
+          <TitleScreen
+            onStart={handleStart}
+            onStartCreatorMode={handleStartCreatorMode}
+            onSignIn={() => setAuthModalOpen(true)}
+            accountName={fbStatus.user?.displayName || fbStatus.user?.email || null}
+            signingIn={!fbStatus.authReady}
+            authError={fbStatus.syncError}
+            authNotice={fbStatus.authNotice}
+            themeTokens={themeTokens}
+          />
+        </>
       ) : (
         <>
           <OfflineIndicator themeTokens={themeTokens} />
@@ -1393,6 +1426,7 @@ function CampusSimulatorApp() {
                   onChangePeekFloor={(nextFloor) => setPeekFloor(nextFloor)}
                   gemmaStatus={{
                     configured: gemmaConfigured,
+                    fallback: gemmaFallback,
                     model: gemmaModel,
                     busyNpcId: gemmaBusyNpcId,
                     lastError: gemmaError,
@@ -1504,6 +1538,7 @@ function CampusSimulatorApp() {
             onDeleteChat={adminDeleteChat}
             onDeleteNote={adminDeleteNote}
             onDeleteStory={adminDeleteStory}
+            onRunBackup={adminRunBackup}
             onSwitchCreatorMode={handleExitPlayMode}
             onSwitchPlayMode={() => {
               if (!localPlayerId) {
@@ -1581,6 +1616,12 @@ function CampusSimulatorApp() {
         onResendVerification={resendVerificationEmail}
         onRefreshUser={refreshAuthUser}
         onSignOut={signOutHost}
+        providers={fbStatus.providers}
+        authNotice={fbStatus.authNotice}
+        pendingResetToken={fbStatus.pendingResetToken}
+        onConfirmPasswordReset={confirmPasswordReset}
+        onClearResetToken={clearPendingResetToken}
+        onClearAuthNotice={clearAuthNotice}
       />
     </main>
   );

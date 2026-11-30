@@ -3,6 +3,7 @@ import {
   Ban,
   Car,
   Compass,
+  Database,
   Eraser,
   Hammer,
   MapPin,
@@ -54,6 +55,7 @@ interface AdminPanelModalProps {
   onDeleteChat: (chatId: string) => Promise<boolean>;
   onDeleteNote: (noteId: string) => Promise<boolean>;
   onDeleteStory: (storyId: string) => Promise<boolean>;
+  onRunBackup: () => Promise<{ ok: boolean; file: string | null }>;
   onSwitchCreatorMode: () => void;
   onSwitchPlayMode: () => void;
   onTeleportTo: (x: number, z: number, label: string) => void;
@@ -93,6 +95,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   onDeleteChat,
   onDeleteNote,
   onDeleteStory,
+  onRunBackup,
   onSwitchCreatorMode,
   onSwitchPlayMode,
   onTeleportTo,
@@ -121,6 +124,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     setStatusMsg(null);
     const cleared = await onClearAllBuilds();
     setStatusMsg(`Removed ${cleared} built item${cleared === 1 ? '' : 's'} from campus.`);
+    setBusy(false);
+  };
+
+  const handleRunBackup = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    const result = await onRunBackup();
+    setStatusMsg(
+      result.ok
+        ? `Database backup created: ${result.file ?? 'on the data volume'}`
+        : 'Backup could not be created. Check the server logs.',
+    );
     setBusy(false);
   };
 
@@ -466,6 +481,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
                 </button>
               </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRunBackup()}
+                className={`w-full flex items-center gap-2 p-3 rounded-2xl text-left ${themeTokens.surfaceAlt} ${themeTokens.border} ${themeTokens.surfaceHover} cursor-pointer disabled:opacity-60`}
+              >
+                <Database className="w-5 h-5 text-emerald-600 shrink-0" />
+                <div>
+                  <div className="text-xs font-extrabold">Back Up Database Now</div>
+                  <div className={`text-[10px] font-semibold ${themeTokens.inkMuted}`}>
+                    Creates a consistent SQLite snapshot on the data volume.
+                  </div>
+                </div>
+              </button>
 
               {/* Teleport Presets */}
               <div className={`rounded-2xl ${themeTokens.surfaceAlt} ${themeTokens.border} p-3 space-y-2`}>

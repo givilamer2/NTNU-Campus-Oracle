@@ -54,6 +54,21 @@ const AUTH_ERROR_PARAM = 'authError';
 
 type AuthListener = (user: LocalUser | null) => void;
 type DocListener = (docs: LocalDoc[]) => void;
+export type PlayerSocketListener = (message: Record<string, unknown>) => void;
+
+export interface PasswordResetResponse {
+  sent?: boolean;
+  provider?: string;
+  devLink?: string;
+  note?: string;
+}
+
+export interface VerificationResponse {
+  sent?: boolean;
+  provider?: string;
+  alreadyVerified?: boolean;
+  devLink?: string;
+}
 
 interface Subscription {
   query: DocQuery;
@@ -82,11 +97,13 @@ class LocalBackend {
   private token: string | null = readStoredToken();
   private user: LocalUser | null = null;
   private authListeners = new Set<AuthListener>();
+  private playerListeners = new Set<PlayerSocketListener>();
   private subscriptions = new Set<Subscription>();
   private socket: WebSocket | null = null;
   private reconnectTimer = 0;
   private authReady = false;
   private readyPromise: Promise<void> | null = null;
+  pendingResetToken: string | null = null;
 
   // ------------------------------------------------------------------ transport
 
@@ -125,31 +142,68 @@ class LocalBackend {
   }
 
   private async bootstrap(): Promise<void> {
-    // Complete a Google OAuth round trip if the server redirected us back with a code.
+    // Complete OAuth / email-link round trips the server redirected us into.
     const params = new URLSearchParams(window.location.search);
     const code = params.get(AUTH_CODE_PARAM);
     const authError = params.get(AUTH_ERROR_PARAM);
+    const verifyToken = params.get('verifyToken');
+    const resetToken = params.get('resetToken');
+    const verified = params.get('verified');
+    const passwordReset = params.get('passwordReset');
 
     if (code) {
       try {
         const result = await this.request<{ token: string; user: LocalUser }>(
-          '/api/auth/google/exchange',
+          '/api/auth/exchange',
           { method: 'POST', body: JSON.stringify({ code }) },
-        );
+        ).catch(async () => {
+          // Older links used the Google-specific endpoint; both codes are ours.
+          return this.request<{ token: string; user: LocalUser }>(
+            '/api/auth/google/exchange',
+            { method: 'POST', body: JSON.stringify({ code }) },
+          );
+        });
         this.setSession(result.token, result.user);
       } catch (err) {
-        this.lastAuthError = err instanceof Error ? err.message : 'Google sign-in failed.';
+        this.lastAuthError = err instanceof Error ? err.message : 'Sign-in failed.';
       }
-      this.stripAuthParams();
     } else if (authError) {
       this.lastAuthError = authError;
+    }
+
+    if (verifyToken) {
+      try {
+        const result = await this.request<{ user: LocalUser }>('/api/auth/verify-email', {
+          method: 'POST',
+          body: JSON.stringify({ token: verifyToken }),
+        });
+        this.lastAuthNotice = result.user.emailVerified
+          ? 'Email verified. Your account is ready.'
+          : 'Email verified.';
+      } catch (err) {
+        this.lastAuthError = err instanceof Error ? err.message : 'Email verification failed.';
+      }
+    }
+
+    if (resetToken) this.pendingResetToken = resetToken;
+    if (verified) this.lastAuthNotice = 'Email verified. Your account is ready.';
+    if (passwordReset) this.lastAuthNotice = 'Password updated. Sign in with your new password.';
+
+    if (code || authError || verifyToken || resetToken || verified || passwordReset) {
       this.stripAuthParams();
     }
 
     if (this.token) {
       try {
-        const me = await this.request<{ user: LocalUser | null }>('/api/auth/me');
+        const me = await this.request<{ user: LocalUser | null; banned?: boolean; ban?: { reason: string } }>(
+          '/api/auth/me',
+        );
         this.user = me.user;
+        if (me.banned) {
+          this.lastAuthError = me.ban?.reason
+            ? `This account has been banned: ${me.ban.reason}`
+            : 'This account has been banned from campus.';
+        }
         if (!me.user) {
           this.token = null;
           writeStoredToken(null);
@@ -166,18 +220,41 @@ class LocalBackend {
 
   private stripAuthParams(): void {
     const url = new URL(window.location.href);
-    url.searchParams.delete(AUTH_CODE_PARAM);
-    url.searchParams.delete(AUTH_ERROR_PARAM);
+    for (const key of [
+      AUTH_CODE_PARAM,
+      AUTH_ERROR_PARAM,
+      'verifyToken',
+      'resetToken',
+      'verified',
+      'passwordReset',
+    ]) {
+      url.searchParams.delete(key);
+    }
     window.history.replaceState({}, '', url.toString());
   }
 
   lastAuthError: string | null = null;
+  lastAuthNotice: string | null = null;
 
   private setSession(token: string, user: LocalUser): void {
     this.token = token;
     this.user = user;
     writeStoredToken(token);
     this.emitAuth();
+    this.reconnectSocket();
+  }
+
+  private reconnectSocket(): void {
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+        // already closed
+      }
+    }
+    this.connectSocket();
   }
 
   private emitAuth(): void {
@@ -204,11 +281,23 @@ class LocalBackend {
     username?: string;
     displayName?: string;
   }): Promise<LocalUser> {
-    const result = await this.request<{ token: string; user: LocalUser }>('/api/auth/signup', {
+    const result = await this.request<{
+      token: string;
+      user: LocalUser;
+      verification?: VerificationResponse;
+    }>('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify(input),
     });
     this.setSession(result.token, result.user);
+    const verification = result.verification;
+    if (verification?.devLink) {
+      this.lastAuthNotice = `Email delivery is not configured. Verify locally: ${verification.devLink}`;
+    } else if (verification?.sent) {
+      this.lastAuthNotice = 'Account created. Check your inbox to verify your email address.';
+    } else {
+      this.lastAuthNotice = 'Account created. Email verification is not configured on this server.';
+    }
     return result.user;
   }
 
@@ -231,10 +320,70 @@ class LocalBackend {
     this.user = null;
     writeStoredToken(null);
     this.emitAuth();
+    this.reconnectSocket();
   }
 
-  async requestPasswordReset(email: string): Promise<void> {
-    await this.request('/api/auth/reset', { method: 'POST', body: JSON.stringify({ email }) });
+  async requestPasswordReset(email: string): Promise<PasswordResetResponse> {
+    return this.request<PasswordResetResponse>('/api/auth/reset', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async confirmPasswordReset(token: string, password: string): Promise<LocalUser> {
+    const result = await this.request<{ user: LocalUser }>('/api/auth/reset/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ token, password }),
+    });
+    this.pendingResetToken = null;
+    this.lastAuthNotice = 'Password updated. Sign in with your new password.';
+    // The server invalidates every session on reset, including this one.
+    this.token = null;
+    this.user = null;
+    writeStoredToken(null);
+    this.emitAuth();
+    return result.user;
+  }
+
+  async resendVerification(): Promise<VerificationResponse> {
+    const result = await this.request<VerificationResponse>('/api/auth/resend-verification', {
+      method: 'POST',
+    });
+    if (result.devLink) {
+      this.lastAuthNotice = `Email delivery is not configured. Verify locally: ${result.devLink}`;
+    } else {
+      this.lastAuthNotice = 'Verification email sent. Check your inbox and spam folder.';
+    }
+    return result;
+  }
+
+  async verifyEmail(token: string): Promise<LocalUser> {
+    const result = await this.request<{ user: LocalUser }>('/api/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+    this.lastAuthNotice = 'Email verified. Your account is ready.';
+    return result.user;
+  }
+
+  clearPendingResetToken(): void {
+    this.pendingResetToken = null;
+  }
+
+  async refreshUser(): Promise<LocalUser | null> {
+    if (!this.token) return null;
+    const me = await this.request<{ user: LocalUser | null }>('/api/auth/me');
+    this.user = me.user;
+    if (!me.user) {
+      this.token = null;
+      writeStoredToken(null);
+    }
+    this.emitAuth();
+    return this.user;
+  }
+
+  async getProviders(): Promise<{ password: boolean; google: boolean; apple: boolean; emailDelivery: boolean }> {
+    return this.request('/api/auth/providers');
   }
 
   /** Full-page redirect to Google. Returns false when the server has no OAuth configured. */
@@ -247,6 +396,54 @@ class LocalBackend {
     }
     window.location.href = '/api/auth/google/start';
     return true;
+  }
+
+  /** Full-page redirect to Apple. Returns false when the server has no Apple OAuth configured. */
+  async startAppleSignIn(): Promise<boolean> {
+    try {
+      const providers = await this.request<{ apple: boolean }>('/api/auth/providers');
+      if (!providers.apple) return false;
+    } catch {
+      return false;
+    }
+    window.location.href = '/api/auth/apple/start';
+    return true;
+  }
+
+  async setUserAdmin(uid: string, isAdmin: boolean): Promise<void> {
+    await this.request(`/api/admin/users/${encodeURIComponent(uid)}/role`, {
+      method: 'POST',
+      body: JSON.stringify({ isAdmin }),
+    });
+  }
+
+  async banUser(uid: string, reason: string): Promise<void> {
+    await this.request(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  }
+
+  async unbanUser(uid: string): Promise<void> {
+    await this.request(`/api/admin/users/${encodeURIComponent(uid)}/unban`, { method: 'POST' });
+  }
+
+  async movePlayer(playerId: string, x: number, z: number): Promise<void> {
+    await this.request('/api/admin/move-player', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, x, z }),
+    });
+  }
+
+  async kickPlayer(playerId: string, reason: string): Promise<void> {
+    await this.request('/api/admin/kick', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, reason }),
+    });
+  }
+
+  async runBackup(): Promise<{ ok: boolean; file: string | null }> {
+    return this.request('/api/admin/backup', { method: 'POST' });
   }
 
   // ------------------------------------------------------------------ documents
@@ -311,6 +508,10 @@ class LocalBackend {
   subscribe(query: DocQuery, listener: DocListener): () => void {
     const sub: Subscription = { query, listener, lastSerialized: '' };
     this.subscriptions.add(sub);
+    const socket = this.socket;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'subscribe', collections: [query.collection] }));
+    }
     void this.refreshSubscription(sub);
     return () => {
       this.subscriptions.delete(sub);
@@ -334,9 +535,10 @@ class LocalBackend {
     if (this.socket && this.socket.readyState <= WebSocket.OPEN) return;
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const query = this.token ? `?token=${encodeURIComponent(this.token)}` : '';
     let socket: WebSocket;
     try {
-      socket = new WebSocket(`${proto}//${window.location.host}/ws`);
+      socket = new WebSocket(`${proto}//${window.location.host}/ws${query}`);
     } catch {
       this.scheduleReconnect();
       return;
@@ -350,6 +552,8 @@ class LocalBackend {
       if (collections.length > 0) {
         socket.send(JSON.stringify({ type: 'subscribe', collections }));
       }
+      // A reconnecting banned session is still holding a token locally.
+      if (this.token) void this.refreshUser().catch(() => {});
     };
 
     socket.onmessage = (event) => {
@@ -359,10 +563,32 @@ class LocalBackend {
       } catch {
         return;
       }
-      if (msg.type !== 'doc:change') return;
-      const collection = String(msg.collection ?? '');
-      for (const sub of this.subscriptions) {
-        if (sub.query.collection === collection) void this.refreshSubscription(sub);
+      if (msg.type === 'session:banned') {
+        this.lastAuthError = `This account has been banned: ${String(msg.reason ?? 'Campus rules violation')}`;
+        this.token = null;
+        this.user = null;
+        writeStoredToken(null);
+        this.emitAuth();
+        for (const listener of this.playerListeners) {
+          listener({ type: 'player:banned', reason: msg.reason });
+        }
+        return;
+      }
+      if (msg.type === 'doc:change') {
+        const collection = String(msg.collection ?? '');
+        for (const sub of this.subscriptions) {
+          if (sub.query.collection === collection) void this.refreshSubscription(sub);
+        }
+        return;
+      }
+      if (typeof msg.type === 'string' && msg.type.startsWith('player:')) {
+        for (const listener of this.playerListeners) listener(msg);
+        return;
+      }
+      if (msg.type === 'snapshot') {
+        // Legacy relay packet name; normalize it for the current hook.
+        const normalized = { ...msg, type: 'player:snapshot' };
+        for (const listener of this.playerListeners) listener(normalized);
       }
     };
 
@@ -386,6 +612,28 @@ class LocalBackend {
   /** Raw socket access for the high-frequency player movement relay. */
   get rawSocket(): WebSocket | null {
     return this.socket;
+  }
+
+  onPlayerEvent(listener: PlayerSocketListener): () => void {
+    this.playerListeners.add(listener);
+    return () => {
+      this.playerListeners.delete(listener);
+    };
+  }
+
+  sendPlayerMessage(message: Record<string, unknown>): boolean {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  requestPlayerSnapshot(): void {
+    this.sendPlayerMessage({ type: 'player:snapshot:request' });
   }
 }
 

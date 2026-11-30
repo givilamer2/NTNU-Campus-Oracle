@@ -76,6 +76,7 @@ interface EntityInspectorProps {
   onChangePeekFloor?: (floor: number) => void;
   gemmaStatus?: {
     configured: boolean;
+    fallback?: boolean;
     model: GemmaModelId;
     busyNpcId: string | null;
     lastError: string | null;
@@ -857,7 +858,7 @@ export const EntityInspector: React.FC<EntityInspectorProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Sparkles className={`w-3.5 h-3.5 shrink-0 ${themeTokens.accentSecondaryText}`} />
-                  <span className="text-[11px] font-extrabold truncate">Gemma 4 Live Dialogue</span>
+                  <span className="text-[11px] font-extrabold truncate">Campus NPC Dialogue</span>
                 </div>
                 <span
                   className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 ${
@@ -866,12 +867,17 @@ export const EntityInspector: React.FC<EntityInspectorProps> = ({
                       : `${themeTokens.surface} ${themeTokens.border} ${themeTokens.inkMuted}`
                   }`}
                 >
-                  {gemmaStatus?.configured ? 'Gemma 4 Dialogue Ready' : 'Offline Dialogue'}
+                  {gemmaStatus?.configured
+                    ? gemmaStatus.fallback
+                      ? 'Local Dialogue Ready'
+                      : 'Gemma 4 Dialogue Ready'
+                    : 'Dialogue Unavailable'}
                 </span>
               </div>
 
-              {onChangeGemmaModel && onSayHiToNpc && gemmaStatus && (
+              {onSayHiToNpc && gemmaStatus && (
                 <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                  {onChangeGemmaModel && !gemmaStatus.fallback && (
                   <div className="flex items-center gap-1" role="group" aria-label="Gemma 4 model variant">
                     {(
                       [
@@ -894,6 +900,7 @@ export const EntityInspector: React.FC<EntityInspectorProps> = ({
                       </button>
                     ))}
                   </div>
+                  )}
                   <button
                     type="button"
                     data-testid="say-hi-npc-btn"
@@ -917,9 +924,9 @@ export const EntityInspector: React.FC<EntityInspectorProps> = ({
                 </div>
               )}
 
-              {gemmaStatus && !gemmaStatus.configured && (
+              {gemmaStatus?.fallback && (
                 <p className={`text-[10px] font-bold ${themeTokens.inkMuted}`}>
-                  Set GEMINI_API_KEY on server for Gemma 4 live NPC dialogue.
+                  Using the built-in local campus brain. Set GEMINI_API_KEY for Gemma 4.
                 </p>
               )}
               {gemmaStatus?.lastError && (

@@ -2922,6 +2922,87 @@ export function mergeRemotePlayers(
   state.players = nextList;
 }
 
+export interface LivePlayerPose {
+  playerId: string;
+  x?: number;
+  z?: number;
+  facing?: number;
+  jumpY?: number;
+  carSpeed?: number;
+  activity?: string;
+  activityTargetId?: string | null;
+  insideFloor?: number;
+  arrivalProgress?: number;
+  chatMessage?: string | null;
+  chatSentAtMs?: number;
+  isHumanControlled?: boolean;
+  updatedMs?: number;
+}
+
+/**
+ * Applies one low-latency WebSocket pose to an already-known player. Profiles
+ * still arrive through the document checkpoint; this only overrides the live
+ * pose and the fields that change every tick.
+ */
+export function applyLivePlayerPose(
+  state: SimulationState,
+  packet: LivePlayerPose,
+  localPlayerId: string | null,
+): HumanPlayerState | null {
+  if (!packet.playerId || packet.playerId === localPlayerId) return null;
+  const player = state.players.find((candidate) => candidate.playerId === packet.playerId);
+  if (!player || player.isLocal) return null;
+
+  if (typeof packet.x === 'number' && Number.isFinite(packet.x)) player.netX = packet.x;
+  if (typeof packet.z === 'number' && Number.isFinite(packet.z)) player.netZ = packet.z;
+  if (typeof packet.facing === 'number' && Number.isFinite(packet.facing)) {
+    player.netFacing = packet.facing;
+  }
+  if (typeof packet.jumpY === 'number' && Number.isFinite(packet.jumpY)) {
+    player.jumpY = Math.max(player.jumpY, Math.min(5, packet.jumpY));
+  }
+  if (typeof packet.carSpeed === 'number' && Number.isFinite(packet.carSpeed)) {
+    player.carSpeed = packet.carSpeed;
+  }
+  if (typeof packet.activity === 'string') {
+    player.activity = packet.activity as HumanPlayerState['activity'];
+  }
+  if (packet.activityTargetId === null || typeof packet.activityTargetId === 'string') {
+    player.activityTargetId = packet.activityTargetId;
+  }
+  if (typeof packet.insideFloor === 'number' && Number.isFinite(packet.insideFloor)) {
+    player.insideFloor = Math.round(packet.insideFloor);
+  }
+  if (typeof packet.arrivalProgress === 'number' && Number.isFinite(packet.arrivalProgress)) {
+    player.arrivalProgress = Math.max(0, Math.min(1, packet.arrivalProgress));
+  }
+  if (packet.chatMessage === null || typeof packet.chatMessage === 'string') {
+    player.chatMessage = packet.chatMessage;
+  }
+  if (typeof packet.chatSentAtMs === 'number' && Number.isFinite(packet.chatSentAtMs)) {
+    player.chatSentAtMs = packet.chatSentAtMs;
+  }
+  if (typeof packet.isHumanControlled === 'boolean') {
+    player.isHumanControlled = packet.isHumanControlled;
+  }
+  if (typeof packet.updatedMs === 'number' && Number.isFinite(packet.updatedMs)) {
+    player.updatedMs = Math.max(player.updatedMs, packet.updatedMs);
+  }
+  return player;
+}
+
+/** Removes a remote player from the live roster without touching the local avatar. */
+export function removeRemotePlayer(
+  state: SimulationState,
+  playerId: string,
+  localPlayerId: string | null,
+): boolean {
+  if (!playerId || playerId === localPlayerId) return false;
+  const before = state.players.length;
+  state.players = state.players.filter((player) => player.playerId !== playerId);
+  return state.players.length !== before;
+}
+
 export function filterGuestPlayersToPurge<T extends { playerId: string; ownerUid?: string }>(
   players: T[],
   excludePlayerId?: string | null,

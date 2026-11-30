@@ -18,6 +18,8 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Always Free audit job — within limits (2/4 OCPU, 50/200 GB storage)
 - [x] Persistent 50 GB data volume, verified to survive redeploys
 - [x] Automatic rollback to the previous image on failed health check
+- [x] Push-triggered deploys verified working (runs 46322938342 and earlier)
+- [x] On-demand off-site SQLite backup workflow (`.github/workflows/backup.yml`)
 
 ### Backend
 
@@ -26,75 +28,88 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Own auth: scrypt passwords, 30-day session tokens, server-side ownership
 - [x] REST API for all 12 collections (`server/api.ts`)
 - [x] Realtime `doc:change` feed over WebSocket (`server/realtime.ts`)
-- [x] Optional self-hosted Google OAuth (`server/google-oauth.ts`, code complete)
-- [x] Client SDK replacing the Firebase SDK (`src/services/localBackend.ts`)
+- [x] Realtime subscriptions are scoped: inbox/friendships only reach participants,
+      admin collections only reach admins
+- [x] Optional self-hosted Google OAuth (`server/google-oauth.ts`)
+- [x] Optional self-hosted Apple OAuth with ES256 client-secret signing and
+      first-login email mapping (`server/apple-oauth.ts`)
+- [x] OIDC ID-token signature verification against provider JWKS (`server/oidc.ts`)
+- [x] Email verification and single-use password reset (`server/auth.ts`)
+- [x] Optional Resend / SMTP delivery and local dev links (`server/mailer.ts`)
+- [x] Auth rate limiting plus guest-write and NPC-dialogue limits
+      (`server/rate-limit.ts`)
+- [x] Server-side bans and kicks, enforced on sign-in, REST, and WebSocket
+- [x] Admin role changes update both the users table and `campus_roles`
+- [x] Automatic daily local SQLite backups with retention (`server/backups.ts`)
+- [x] Manual admin backup endpoint and Admin Panel button
+- [x] Firestore profile importer (`scripts/import-firebase.mjs`)
 
-### Gameplay
+### Gameplay / realtime
 
+- [x] Authoritative player relay with speed validation, corrections, 10 Hz
+      snapshots, and area-of-interest filtering (`server/player-relay.ts`)
+- [x] Browser consumes live snapshots/corrections/leave/kick/ban events instead
+      of silently ignoring the server relay
 - [x] Movement jitter fixed — human players step per frame, not on the 20 Hz tick
-- [x] Remote avatar rubber-banding fixed — live pose outranks stale checkpoints
+- [x] Remote avatar rubber-banding fixed — live poses outrank stale checkpoints
 - [x] Mobile joystick lock fixed — resets on modal open, unmount, and lost pointer
 - [x] Third-person one-finger pan fixed — Play Mode uses `TOUCH.ROTATE`
-- [x] Greeting page: sign-in button, inline auth errors, Creator Mode entry
+- [x] Greeting page: sign-in, inline auth errors, email-link notices, Creator Mode
+- [x] Guest play works without an account (players, builds, chats, notes, stories)
+- [x] Friend requests can be accepted by the recipient; inbox messages can be
+      marked read by the recipient
+- [x] Friends modal shows live online status and raises an online toast
+- [x] Admin movement reaches the target client as a correction
 
 ### Features present in repo
 
 - [x] Admin panel, wardrobe, friends/inbox, stories drawer, people search, entity inspector
-- [x] PWA install prompt and offline indicator
-- [x] Gemma NPC dialogue service, live Ålesund weather
-- [x] 28/28 simulation tests, clean type-check, successful production build
+- [x] PWA install prompt is rendered, plus offline indicator
+- [x] Gemma NPC dialogue when configured; built-in bilingual local brain otherwise
+- [x] Live Ålesund weather
+- [x] 41/41 tests, clean type-check, successful production build
+- [x] Browser UI verified end-to-end in headless Chromium: sign-up, verification,
+      password reset, guest play, character creation, multiplayer snapshots,
+      admin roles/bans/kick/move, friend online toast, local NPC dialogue
+- [x] Mobile 390×844 viewport verified with no horizontal overflow
 
-### Documentation
+### Verification
 
-- [x] `HANDOVER.md` deleted, replaced by `work.md`
-- [x] `agent.md` added with standing rules and architecture
-- [x] `DEPLOYMENT.md` corrected (it still claimed Firebase and no data volume)
-
----
-
-## Not done or not working
-
-### Blocking
-
-- [ ] **No database backups.** Nothing snapshots the SQLite volume. A lost volume
-      means lost accounts. Add a cron `sqlite3 .backup` to OCI Object Storage.
-- [ ] **Browser UI never verified end-to-end.** The client is verified only by
-      type-check, build, and API contract. Nobody has signed in, created a
-      character, or walked around since the backend migration.
-
-### Not working
-
-- [ ] **Apple sign-in** — explicitly stubbed: *"Apple sign-in is not available on
-      this server yet."*
-- [ ] **Gemma NPC dialogue** — `/api/health` reports `gemmaConfigured:false`;
-      `GEMINI_API_KEY` is not set in production.
-- [ ] **Google sign-in** — code exists but `GOOGLE_CLIENT_ID` /
-      `GOOGLE_CLIENT_SECRET` are unset, so `/api/auth/providers` returns
-      `google:false`.
-- [ ] **Push-to-deploy** — push-triggered runs conclude `action_required` with no
-      jobs. Deploys must be dispatched manually.
-- [ ] **No rate limiting** on `/api/auth/*` — unlimited password attempts.
-
-### Not built
-
-- [ ] **Nakama is not deployed.** 0 references in the deploy workflow, 0 in the
-      client. `infra/nakama/runtime.ts` and `compose.yaml` exist and are
-      unit-tested, but nothing starts them.
-- [ ] **MMO movement model.** Movement still uses the in-memory `livePlayers` map
-      in `server.ts` — the same single-process design as before the migration.
-- [ ] **Firebase account migration.** Password hashes cannot be exported, so
-      existing players must re-register. Profiles could be imported from the
-      untouched Firebase data if wanted.
-- [ ] **Load testing.** No measured concurrency number; 250+ remains a guess.
+| Check | Result |
+|---|---|
+| `bun run lint` (`tsc --noEmit`) | clean |
+| `bun run test` (`tsx --test`) | 41/41 pass |
+| `bun run build` (`vite build`) | succeeds |
+| Production Bun runtime smoke test | health, index, NPC dialogue, backup CLI |
+| 250 synthetic players, 10 Hz, 10 s | 0 failed connections, 0 corrections, ~42% CPU, ~305 MB RSS |
+| Browser E2E | verified locally; see `work.md` for details |
 
 ---
 
-## Suggested order
+## Configuration still required for optional services
 
-1. **Verify the game in a browser.** If the client has a bug in the new auth
-   flow, everything else is moot.
-2. **Add database backups.** Cheapest insurance against total data loss.
-3. **Decide the realtime backend** — stay on SQLite, deploy Nakama alongside, or
-   full Nakama + Postgres. Tradeoffs are in `work.md`.
-4. Enable Google sign-in and `GEMINI_API_KEY` (both are just secrets).
-5. Fix push-to-deploy and add auth rate limiting.
+These are not code gaps. They only need credentials or provider setup.
+
+- [ ] **Google sign-in** — set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and
+      `PUBLIC_ORIGIN` (already set in production). Redirect URI:
+      `https://ntnucampus.duckdns.org/api/auth/google/callback`.
+- [ ] **Apple sign-in** — set `APPLE_CLIENT_ID` plus either `APPLE_CLIENT_SECRET`
+      or `APPLE_TEAM_ID` + `APPLE_KEY_ID` + `APPLE_PRIVATE_KEY`.
+- [ ] **Gemma 4 dialogue** — set `GEMINI_API_KEY`. Without it the local campus
+      brain is used and NPC dialogue still works.
+- [ ] **Email delivery** — set `RESEND_API_KEY` or `SMTP_URL`/`SMTP_*` plus
+      `MAIL_FROM` for real verification and reset emails. Without it, links are
+      logged server-side (and returned as `devLink` outside production).
+- [ ] **Off-site backups** — set the `OCI_BACKUP_BUCKET` repository variable if
+      you want a dedicated bucket; otherwise the workflow uses `OCI_STATE_BUCKET`
+      under the `ntnu-campus-backups/` prefix.
+
+## Open decisions
+
+- [ ] **Nakama.** `infra/nakama/` remains an optional local, unit-tested prototype.
+      It is not required now: the native relay implements authoritative movement,
+      AOI snapshots, and correction without a second datastore. Deploying Nakama
+      remains an option if the game outgrows a single process.
+- [ ] **Firebase accounts.** Password hashes cannot be exported from Firebase.
+      Players re-register; `scripts/import-firebase.mjs` imports their profiles so
+      they keep the character data.

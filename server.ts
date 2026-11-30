@@ -5,12 +5,18 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
-import { WebSocket, WebSocketServer } from 'ws';
+import { WebSocketServer } from 'ws';
 import { CampusDatabase } from './server/db.ts';
 import { AuthService } from './server/auth.ts';
 import { registerApi } from './server/api.ts';
 import { ChangeFeed } from './server/realtime.ts';
 import { readGoogleConfig, registerGoogleOAuth } from './server/google-oauth.ts';
+import { readAppleConfig, registerAppleOAuth } from './server/apple-oauth.ts';
+import { isMailConfigured, Mailer, readMailConfig } from './server/mailer.ts';
+import { clientAddress, RateLimiter } from './server/rate-limit.ts';
+import { PlayerRelay } from './server/player-relay.ts';
+import { BackupService } from './server/backups.ts';
+import { generateLocalNpcReply } from './server/local-npc.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -127,54 +133,16 @@ async function generateGemmaJsonWithRetry(
   }
 }
 
-interface LivePlayerPacket {
-  playerId: string;
-  sessionId?: string;
-  name?: string;
-  gender?: string;
-  age?: number;
-  birthday?: string;
-  orientation?: string;
-  role?: string;
-  roleNo?: string;
-  lifeGoalEn?: string;
-  lifeGoalNo?: string;
-  mbti?: string;
-  ownerUid?: string;
-  isHumanControlled: boolean;
-  x: number;
-  z: number;
-  facing: number;
-  jumpY?: number;
-  carSpeed?: number;
-  activity: string;
-  activityTargetId?: string | null;
-  insideFloor?: number;
-  arrivalProgress?: number;
-  chatMessage?: string | null;
-  chatSentAtMs?: number;
-  outfitId?: string;
-  appearance?: Record<string, unknown>;
-  personality?: Record<string, unknown>;
-  needs?: Record<string, number>;
-  updatedMs: number;
-}
-
-const VALID_ID_RE = /^[a-zA-Z0-9_\-]{1,80}$/;
-const clampCoord = (v: unknown, fallback = 0) =>
-  typeof v === 'number' && Number.isFinite(v) ? Math.max(-135, Math.min(135, v)) : fallback;
-const clampAngle = (v: unknown, fallback = 0) =>
-  typeof v === 'number' && Number.isFinite(v) ? Math.max(-7, Math.min(7, v)) : fallback;
-const clampFloor = (v: unknown, fallback = 0) =>
-  typeof v === 'number' && Number.isFinite(v) ? Math.max(-2, Math.min(4, Math.round(v))) : fallback;
-
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '64kb' }));
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '128kb' }));
+  // Apple posts its OAuth callback as application/x-www-form-urlencoded.
+  app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 
   // Local backend: SQLite storage, our own auth, and a realtime change feed.
   // This replaces Firebase entirely; nothing here talks to Google except the
-  // optional OAuth handler below.
+  // optional OAuth handlers and NPC dialogue.
   const dataDir = process.env.DATA_DIR?.trim() || path.join(process.cwd(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const database = new CampusDatabase(path.join(dataDir, 'campus.sqlite'));
@@ -183,48 +151,99 @@ async function startServer() {
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
   const authService = new AuthService(database, adminEmails);
-  const changeFeed = new ChangeFeed();
 
-  registerApi(app, database, authService, changeFeed);
-
-  const googleConfig = readGoogleConfig();
-  if (googleConfig) {
-    registerGoogleOAuth(app, authService, googleConfig);
-  } else {
-    app.get('/api/auth/providers', (_req, res) => {
-      res.json({ password: true, google: false });
-    });
+  // Migrate moderation written by the old client-only admin panel. Those writes
+  // only created documents; the authoritative users/bans tables are now the
+  // source of truth, so replay them once at startup.
+  for (const role of database.queryDocs('campus_roles')) {
+    if (role.data.role === 'admin' && typeof role.data.uid === 'string') {
+      database.setUserAdmin(role.data.uid, true);
+    }
+  }
+  for (const ban of database.queryDocs('campus_bans')) {
+    if (typeof ban.data.uid === 'string') {
+      database.banUser(
+        ban.data.uid,
+        typeof ban.data.reason === 'string' ? ban.data.reason : 'Campus rules violation',
+        typeof ban.data.bannedBy === 'string' ? ban.data.bannedBy : 'legacy-admin',
+      );
+    }
   }
 
-  const livePlayers = new Map<string, LivePlayerPacket>();
-  const socketToPlayer = new Map<WebSocket, string>();
-  const playerToSocket = new Map<string, WebSocket>();
+  const changeFeed = new ChangeFeed();
+  const limiter = new RateLimiter();
+  const mailer = new Mailer(readMailConfig());
+  const publicOrigin = (
+    process.env.PUBLIC_ORIGIN?.trim() || `http://localhost:${PORT}`
+  ).replace(/\/+$/, '');
+  const exposeDevLinks =
+    !IS_PROD || process.env.ALLOW_DEV_AUTH_LINKS === '1';
+
+  const backupService = new BackupService(database, {
+    dataDir,
+    intervalHours: Number(process.env.BACKUP_INTERVAL_HOURS) || 24,
+    retentionDays: Number(process.env.BACKUP_RETENTION_DAYS) || 7,
+    runOnStart: process.env.BACKUP_RUN_ON_START !== '0',
+  });
+
+  registerApi(app, database, authService, changeFeed, {
+    mailer,
+    publicOrigin,
+    exposeDevLinks,
+    limiter,
+    onBackup: () => backupService.runOnce(),
+    onAdminMovePlayer: (playerId, x, z) => playerRelay?.teleport(playerId, x, z),
+  });
+
+  const googleConfig = readGoogleConfig();
+  const appleConfig = readAppleConfig();
+  if (googleConfig) registerGoogleOAuth(app, authService, googleConfig);
+  if (appleConfig) registerAppleOAuth(app, authService, appleConfig);
+
+  app.get('/api/auth/providers', (_req, res) => {
+    res.json({
+      password: true,
+      google: Boolean(googleConfig),
+      apple: Boolean(appleConfig),
+      emailDelivery: isMailConfigured(mailer.config),
+    });
+  });
+
+  let playerRelay: PlayerRelay | null = null;
 
   app.get('/api/health', (_req, res) => {
+    const gemmaConfigured = Boolean(resolveGemmaApiKey());
     res.json({
       ok: true,
       transport: 'websocket',
       backend: 'local',
-      livePlayers: livePlayers.size,
-      gemmaConfigured: Boolean(resolveGemmaApiKey()),
+      livePlayers: playerRelay?.playerCount ?? 0,
+      gemmaConfigured,
       gemmaModels: ALLOWED_GEMMA_MODELS,
       defaultGemmaModel: 'gemma-4-26b-a4b-it',
+      // NPC dialogue always works: Gemma when the key is present, local brain otherwise.
+      npcDialogue: true,
+      localNpcFallback: !gemmaConfigured,
       googleSignIn: Boolean(googleConfig),
+      appleSignIn: Boolean(appleConfig),
+      emailDelivery: isMailConfigured(mailer.config),
+      backups: process.env.BACKUP_DISABLED !== '1',
     });
   });
 
+  const npcRule = { name: 'npc-converse', limit: 30, windowMs: 60_000 };
   app.post('/api/npc/converse', async (req, res) => {
-    const ai = getGemmaClient();
-    const model = resolveGemmaModel(req.body?.model);
-    if (!ai) {
-      return res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured on the server.',
-        code: 'MISSING_API_KEY',
-        model,
+    const rate = limiter.check(clientAddress(req), npcRule);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(rate.retryAfterMs / 1000))));
+      return res.status(429).json({
+        error: 'Too many conversations. Take a breath and try again shortly.',
+        code: 'rate-limited',
       });
     }
 
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const model = resolveGemmaModel(body.model);
     const speaker = (body.speaker && typeof body.speaker === 'object' ? body.speaker : {}) as Record<string, unknown>;
     const partnerName = cleanStr(body.partnerName, 60, 'Student');
     const playerMessage = cleanStr(body.playerMessage, 180, 'Hei!');
@@ -239,6 +258,25 @@ async function startServer() {
     const spMemories = Array.isArray(speaker.recentMemories)
       ? speaker.recentMemories.slice(0, 4).map((m) => cleanStr(m, 110)).filter(Boolean)
       : [];
+
+    const ai = getGemmaClient();
+    if (!ai) {
+      const local = generateLocalNpcReply({
+        speakerName: spName,
+        speakerRole: spRole,
+        speakerMood: spMood,
+        partnerName,
+        playerMessage,
+        bystanderName: bystander ? cleanStr(bystander.name, 50) : undefined,
+        weather,
+        simTimeLabel,
+      });
+      return res.json({
+        model,
+        fallback: true,
+        result: local,
+      });
+    }
 
     const prompt = [
       `Roleplay a grounded live campus conversation at NTNU Ålesund (${simTimeLabel}, weather: ${weather}).`,
@@ -272,6 +310,7 @@ async function startServer() {
       const rawDelta = typeof parsed.deltaAffinity === 'number' && Number.isFinite(parsed.deltaAffinity) ? parsed.deltaAffinity : 4;
       return res.json({
         model: activeModel,
+        fallback: false,
         result: {
           replyNo: cleanStr(parsed.replyNo, 95, 'Hei! Hyggelig å prate her på campus!'),
           replyEn: cleanStr(parsed.replyEn, 95, 'Hey! Nice chatting here on campus!'),
@@ -283,11 +322,22 @@ async function startServer() {
         },
       });
     } catch (err) {
-      const info = extractGeminiError(err);
-      return res.status(info.status).json({
-        error: info.message,
-        code: info.code,
+      // An upstream quota/outage should not break the feature completely.
+      const local = generateLocalNpcReply({
+        speakerName: spName,
+        speakerRole: spRole,
+        speakerMood: spMood,
+        partnerName,
+        playerMessage,
+        bystanderName: bystander ? cleanStr(bystander.name, 50) : undefined,
+        weather,
+        simTimeLabel,
+      });
+      return res.json({
         model,
+        fallback: true,
+        result: local,
+        warning: extractGeminiError(err).message,
       });
     }
   });
@@ -317,193 +367,43 @@ async function startServer() {
   const wss = new WebSocketServer({
     server,
     path: '/ws',
-    maxPayload: 16 * 1024,
+    maxPayload: 32 * 1024,
   });
 
   // Document change notifications for the browser (replaces Firestore onSnapshot).
-  changeFeed.attach(wss);
+  changeFeed.attach(wss, authService);
 
-  const broadcast = (payload: unknown, exclude?: WebSocket) => {
-    const raw = JSON.stringify(payload);
-    for (const client of wss.clients) {
-      if (client !== exclude && client.readyState === WebSocket.OPEN) {
-        client.send(raw);
-      }
+  playerRelay = new PlayerRelay(wss, database, authService);
+  playerRelay.attach();
+  playerRelay.start();
+
+  backupService.start();
+
+  const cleanupTimer = setInterval(() => {
+    try {
+      database.purgeExpiredSessions();
+      database.purgeExpiredEmailTokens();
+      database.purgeExpiredOAuthCodes();
+    } catch (err) {
+      console.error('[cleanup] failed:', err);
     }
+  }, 60 * 60 * 1000);
+  cleanupTimer.unref();
+
+  const shutdown = (signal: string) => {
+    console.log(`[server] ${signal}; closing gracefully`);
+    playerRelay?.stop();
+    backupService.stop();
+    clearInterval(cleanupTimer);
+    wss.close();
+    server.close(() => {
+      database.close();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
   };
-
-  // Prune idle stale packets older than 5 minutes
-  setInterval(() => {
-    const cutoff = Date.now() - 5 * 60 * 1000;
-    for (const [pid, pkt] of livePlayers.entries()) {
-      if (pkt.updatedMs < cutoff && !playerToSocket.has(pid)) {
-        livePlayers.delete(pid);
-      }
-    }
-  }, 60000);
-
-  wss.on('connection', (ws) => {
-    // Immediately hydrate newly joined client with current low-latency player positions
-    ws.send(
-      JSON.stringify({
-        type: 'snapshot',
-        players: Array.from(livePlayers.values()),
-        serverTimeMs: Date.now(),
-      }),
-    );
-
-    ws.on('message', (rawBuf) => {
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(rawBuf.toString('utf8')) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      if (!msg || typeof msg.type !== 'string') return;
-
-      if (msg.type === 'ping') {
-        ws.send(JSON.stringify({ type: 'pong', t: Date.now() }));
-        return;
-      }
-
-      if (msg.type === 'player:upsert') {
-        const p = msg.player as Record<string, unknown> | undefined;
-        if (!p || typeof p.playerId !== 'string' || !VALID_ID_RE.test(p.playerId)) return;
-        const playerId = p.playerId;
-
-        const prevPid = socketToPlayer.get(ws);
-        if (prevPid && prevPid !== playerId) {
-          if (playerToSocket.get(prevPid) === ws) {
-            playerToSocket.delete(prevPid);
-          }
-        }
-        socketToPlayer.set(ws, playerId);
-        playerToSocket.set(playerId, ws);
-
-        const packet: LivePlayerPacket = {
-          playerId,
-          sessionId: typeof p.activeSessionId === 'string' ? p.activeSessionId.slice(0, 64) : undefined,
-          name: typeof p.name === 'string' ? p.name.slice(0, 48) : 'Campus Player',
-          gender: typeof p.gender === 'string' ? p.gender.slice(0, 20) : 'Non-binary',
-          age: typeof p.age === 'number' ? Math.max(18, Math.min(99, Math.round(p.age))) : 22,
-          birthday: typeof p.birthday === 'string' ? p.birthday.slice(0, 32) : 'May 17, 2004',
-          orientation: typeof p.orientation === 'string' ? p.orientation.slice(0, 24) : 'Straight',
-          role: typeof p.role === 'string' ? p.role.slice(0, 60) : 'Campus Student',
-          roleNo: typeof p.roleNo === 'string' ? p.roleNo.slice(0, 60) : 'NTNU-student',
-          lifeGoalEn: typeof p.lifeGoalEn === 'string' ? p.lifeGoalEn.slice(0, 120) : 'Explore NTNU Ålesund',
-          lifeGoalNo: typeof p.lifeGoalNo === 'string' ? p.lifeGoalNo.slice(0, 120) : 'Utforske NTNU Ålesund',
-          mbti: typeof p.mbti === 'string' ? p.mbti.slice(0, 4) : undefined,
-          ownerUid: typeof p.ownerUid === 'string' ? p.ownerUid.slice(0, 128) : 'guest',
-          isHumanControlled: Boolean(p.isHumanControlled),
-          x: clampCoord(p.x, 4),
-          z: clampCoord(p.z, 34),
-          facing: clampAngle(p.facing, 0),
-          jumpY: typeof p.jumpY === 'number' && Number.isFinite(p.jumpY) ? Math.max(0, Math.min(5, p.jumpY)) : 0,
-          carSpeed: typeof p.carSpeed === 'number' && Number.isFinite(p.carSpeed) ? Math.max(-20, Math.min(30, p.carSpeed)) : 0,
-          activity: typeof p.activity === 'string' ? p.activity.slice(0, 32) : 'walking',
-          activityTargetId: typeof p.activityTargetId === 'string' ? p.activityTargetId.slice(0, 80) : null,
-          insideFloor: clampFloor(p.insideFloor, 0),
-          arrivalProgress: typeof p.arrivalProgress === 'number' ? Math.max(0, Math.min(1, p.arrivalProgress)) : 1,
-          chatMessage: typeof p.chatMessage === 'string' ? p.chatMessage.slice(0, 160) : null,
-          chatSentAtMs: typeof p.chatSentAtMs === 'number' ? Math.max(0, p.chatSentAtMs) : 0,
-          outfitId: typeof p.outfitId === 'string' ? p.outfitId.slice(0, 48) : undefined,
-          appearance: p.appearance && typeof p.appearance === 'object' ? (p.appearance as Record<string, unknown>) : undefined,
-          personality: p.personality && typeof p.personality === 'object' ? (p.personality as Record<string, unknown>) : undefined,
-          needs: p.needs && typeof p.needs === 'object' ? (p.needs as Record<string, number>) : undefined,
-          updatedMs: Date.now(),
-        };
-        livePlayers.set(playerId, packet);
-        broadcast({ type: 'player:upsert', player: packet }, ws);
-        return;
-      }
-
-      if (msg.type === 'player:move') {
-        const playerId = typeof msg.playerId === 'string' ? msg.playerId : '';
-        if (!VALID_ID_RE.test(playerId)) return;
-
-        // Bind socket ownership if not yet registered
-        if (!socketToPlayer.has(ws)) {
-          socketToPlayer.set(ws, playerId);
-          playerToSocket.set(playerId, ws);
-        }
-        if (socketToPlayer.get(ws) !== playerId) return;
-
-        const existing = livePlayers.get(playerId);
-        const delta: LivePlayerPacket = {
-          ...(existing || {
-            playerId,
-            isHumanControlled: true,
-            activity: 'walking',
-            x: 4,
-            z: 34,
-            facing: 0,
-          }),
-          x: clampCoord(msg.x, existing?.x ?? 4),
-          z: clampCoord(msg.z, existing?.z ?? 34),
-          facing: clampAngle(msg.facing, existing?.facing ?? 0),
-          jumpY: typeof msg.jumpY === 'number' && Number.isFinite(msg.jumpY) ? Math.max(0, Math.min(5, msg.jumpY)) : 0,
-          carSpeed: typeof msg.carSpeed === 'number' && Number.isFinite(msg.carSpeed) ? Math.max(-20, Math.min(30, msg.carSpeed)) : 0,
-          activity: typeof msg.activity === 'string' ? msg.activity.slice(0, 32) : (existing?.activity || 'walking'),
-          activityTargetId:
-            typeof msg.activityTargetId === 'string'
-              ? msg.activityTargetId.slice(0, 80)
-              : msg.activityTargetId === null
-                ? null
-                : existing?.activityTargetId ?? null,
-          insideFloor: typeof msg.insideFloor === 'number' ? clampFloor(msg.insideFloor, 0) : (existing?.insideFloor ?? 0),
-          arrivalProgress:
-            typeof msg.arrivalProgress === 'number'
-              ? Math.max(0, Math.min(1, msg.arrivalProgress))
-              : (existing?.arrivalProgress ?? 1),
-          isHumanControlled:
-            typeof msg.isHumanControlled === 'boolean'
-              ? msg.isHumanControlled
-              : (existing?.isHumanControlled ?? true),
-          updatedMs: Date.now(),
-        };
-        livePlayers.set(playerId, delta);
-        broadcast({ type: 'player:move', delta }, ws);
-        return;
-      }
-
-      if (msg.type === 'player:leave') {
-        const playerId = socketToPlayer.get(ws);
-        if (!playerId) return;
-        const pkt = livePlayers.get(playerId);
-        if (pkt) {
-          pkt.isHumanControlled = false;
-          pkt.updatedMs = Date.now();
-        }
-        if (playerToSocket.get(playerId) === ws) {
-          playerToSocket.delete(playerId);
-        }
-        socketToPlayer.delete(ws);
-        broadcast({ type: 'player:leave', playerId }, ws);
-        return;
-      }
-
-      if (msg.type === 'player:removed') {
-        const targetId = typeof msg.playerId === 'string' ? msg.playerId : '';
-        if (!VALID_ID_RE.test(targetId)) return;
-        livePlayers.delete(targetId);
-        broadcast({ type: 'player:removed', playerId: targetId }, ws);
-      }
-    });
-
-    ws.on('close', () => {
-      const pid = socketToPlayer.get(ws);
-      socketToPlayer.delete(ws);
-      if (pid && playerToSocket.get(pid) === ws) {
-        playerToSocket.delete(pid);
-        const pkt = livePlayers.get(pid);
-        if (pkt) {
-          pkt.isHumanControlled = false;
-          pkt.updatedMs = Date.now();
-        }
-        broadcast({ type: 'player:leave', playerId: pid });
-      }
-    });
-  });
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`NTNU Ålesund Campus Liv server running on http://0.0.0.0:${PORT} (ws:/ws)`);

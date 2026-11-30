@@ -1,8 +1,9 @@
 /**
  * Local authentication: email + password with scrypt, opaque session tokens,
- * and an optional Google OAuth code exchange.
+ * email verification / password reset tokens, moderation, and optional OAuth
+ * code exchanges for Google and Apple.
  *
- * Google is only used to prove "this person owns this Google account". The
+ * OAuth is only used to prove "this person owns this external account". The
  * resulting identity, session, and all authorization live in our own database,
  * so nothing about the game depends on Firebase.
  */
@@ -13,7 +14,12 @@ import { toPublicUser } from './db';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const OAUTH_CODE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const EMAIL_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const SCRYPT_KEYLEN = 64;
+
+export const EMAIL_TOKEN_VERIFY = 'verify_email';
+export const EMAIL_TOKEN_RESET = 'reset_password';
 
 export interface PublicUser {
   uid: string;
@@ -99,7 +105,11 @@ export class AuthService {
     if (input.password.length > 200) {
       throw new AuthError(400, 'weak-password', 'That password is too long.');
     }
-    if (this.db.findUserByEmail(email)) {
+    const existing = this.db.findUserByEmail(email);
+    if (existing) {
+      if (this.db.isBanned(existing.uid)) {
+        throw new AuthError(403, 'banned', 'This account has been banned from campus.');
+      }
       throw new AuthError(409, 'email-in-use', 'An account already exists for that email.');
     }
 
@@ -129,7 +139,9 @@ export class AuthService {
       passwordSalt: salt,
       provider: 'password',
       emailVerified: false,
-      isAdmin: this.isAdminEmail(email),
+      // Admin is granted only after the address is verified. Otherwise anyone
+      // could claim an admin email before the real owner registers it.
+      isAdmin: false,
     });
 
     const row = this.db.findUserByUid(uid);
@@ -150,18 +162,40 @@ export class AuthService {
     const invalid = new AuthError(401, 'invalid-credential', 'Incorrect email or password.');
     if (!row || !row.password_hash || !row.password_salt) throw invalid;
     if (!verifyPassword(input.password || '', row.password_salt, row.password_hash)) throw invalid;
+    if (this.db.isBanned(row.uid)) {
+      const ban = this.db.getBan(row.uid);
+      throw new AuthError(
+        403,
+        'banned',
+        ban?.reason ? `This account has been banned: ${ban.reason}` : 'This account has been banned from campus.',
+      );
+    }
 
     return { token: this.issueSession(row.uid), user: this.publicUser(row) };
   }
 
-  /** Resolves a bearer token to a user, or null when it is missing/expired. */
-  authenticate(token: string | null): PublicUser | null {
+  private sessionUser(token: string | null): { row: UserRow; token: string } | null {
     if (!token) return null;
     const session = this.db.findSession(token);
     if (!session) return null;
     const row = this.db.findUserByUid(session.uid);
     if (!row) return null;
-    return this.publicUser(row);
+    return { row, token };
+  }
+
+  /** Resolves a bearer token to a user, or null when it is missing/expired/banned. */
+  authenticate(token: string | null): PublicUser | null {
+    const session = this.sessionUser(token);
+    if (!session || this.db.isBanned(session.row.uid)) return null;
+    return this.publicUser(session.row);
+  }
+
+  /** Ban details for a still-valid session token, used to explain a 401 on /me. */
+  getBanForToken(token: string | null): { uid: string; reason: string } | null {
+    const session = this.sessionUser(token);
+    if (!session) return null;
+    const ban = this.db.getBan(session.row.uid);
+    return ban ? { uid: ban.uid, reason: ban.reason } : null;
   }
 
   signOut(token: string | null): void {
@@ -169,22 +203,29 @@ export class AuthService {
   }
 
   /**
-   * Creates or links an account from a verified Google profile, then returns a
-   * short-lived single-use code. The browser exchanges that code for a session
-   * token, so the token never travels through a URL.
+   * Creates or links an account from a verified Google/Apple profile, then
+   * returns a short-lived single-use code. The browser exchanges that code for
+   * a session token, so the token never travels through a URL.
    */
-  signInWithGoogleProfile(profile: {
-    email: string;
-    emailVerified: boolean;
-    displayName?: string;
-    sub: string;
-  }): string {
+  signInWithOAuthProfile(
+    profile: {
+      email: string;
+      emailVerified: boolean;
+      displayName?: string;
+      sub: string;
+    },
+    provider: 'google' | 'apple' = 'google',
+  ): string {
     const email = normalizeEmail(profile.email);
     if (!isValidEmail(email)) {
-      throw new AuthError(400, 'invalid-email', 'Google did not return a usable email address.');
+      throw new AuthError(400, 'invalid-email', 'The provider did not return a usable email address.');
     }
 
     let row = this.db.findUserByEmail(email);
+    if (row && this.db.isBanned(row.uid)) {
+      throw new AuthError(403, 'banned', 'This account has been banned from campus.');
+    }
+
     if (!row) {
       const uid = randomUUID();
       this.db.createUser({
@@ -194,21 +235,49 @@ export class AuthService {
         displayName: (profile.displayName || email.split('@')[0]).slice(0, 48),
         passwordHash: null,
         passwordSalt: null,
-        provider: 'google',
+        provider,
         emailVerified: profile.emailVerified,
-        isAdmin: this.isAdminEmail(email),
+        isAdmin: profile.emailVerified && this.isAdminEmail(email),
       });
       row = this.db.findUserByUid(uid);
     } else if (profile.emailVerified && row.email_verified === 0) {
       this.db.setEmailVerified(row.uid);
+      if (this.isAdminEmail(email)) this.db.setUserAdmin(row.uid, true);
       row = this.db.findUserByUid(row.uid);
     }
 
     if (!row) throw new AuthError(500, 'internal', 'Could not create the account.');
+    this.db.linkOAuthIdentity(provider, profile.sub, row.uid);
 
     const code = randomBytes(24).toString('base64url');
     this.db.createOAuthCode(code, row.uid, OAUTH_CODE_TTL_MS);
     return code;
+  }
+
+  /** Creates a one-time browser code for an already-resolved external identity. */
+  createOAuthCodeForUid(uid: string): string {
+    const row = this.db.findUserByUid(uid);
+    if (!row) throw new AuthError(404, 'not-found', 'Account not found.');
+    if (this.db.isBanned(uid)) {
+      throw new AuthError(403, 'banned', 'This account has been banned from campus.');
+    }
+    const code = randomBytes(24).toString('base64url');
+    this.db.createOAuthCode(code, row.uid, OAUTH_CODE_TTL_MS);
+    return code;
+  }
+
+  /** Backwards-compatible name used by the original Google handler. */
+  signInWithGoogleProfile(profile: {
+    email: string;
+    emailVerified: boolean;
+    displayName?: string;
+    sub: string;
+  }): string {
+    return this.signInWithOAuthProfile(profile, 'google');
+  }
+
+  findOAuthIdentityUid(provider: string, sub: string): string | null {
+    return this.db.findOAuthIdentity(provider, sub);
   }
 
   exchangeOAuthCode(code: string): { token: string; user: PublicUser } {
@@ -218,19 +287,118 @@ export class AuthService {
     }
     const row = this.db.findUserByUid(uid);
     if (!row) throw new AuthError(400, 'invalid-code', 'That sign-in link is no longer valid.');
+    if (this.db.isBanned(uid)) {
+      throw new AuthError(403, 'banned', 'This account has been banned from campus.');
+    }
     return { token: this.issueSession(uid), user: this.publicUser(row) };
   }
 
-  /** Local stand-in for Firebase's password reset email. */
-  resetPassword(email: string): void {
-    const row = this.db.findUserByEmail(normalizeEmail(email));
-    // Always succeed so the endpoint cannot be used to discover accounts.
-    if (!row) return;
-    this.db.deleteSessionsForUser(row.uid);
+  // --------------------------------------------------------- email lifecycle
+
+  /** Creates a single-use verification token for a signed-in, unverified account. */
+  createEmailVerification(uid: string): string {
+    const row = this.db.findUserByUid(uid);
+    if (!row) throw new AuthError(404, 'not-found', 'Account not found.');
+    if (row.email_verified === 1) {
+      throw new AuthError(409, 'already-verified', 'That email address is already verified.');
+    }
+    this.db.deleteEmailTokensForUser(uid, EMAIL_TOKEN_VERIFY);
+    const token = randomBytes(32).toString('base64url');
+    this.db.createEmailToken(token, uid, EMAIL_TOKEN_VERIFY, EMAIL_TOKEN_TTL_MS);
+    return token;
   }
 
+  verifyEmail(token: string): { user: PublicUser; wasAlreadyVerified: boolean } {
+    const uid = this.db.consumeEmailToken(token, EMAIL_TOKEN_VERIFY);
+    if (!uid) {
+      throw new AuthError(400, 'invalid-token', 'That verification link is invalid or has expired.');
+    }
+    const row = this.db.findUserByUid(uid);
+    if (!row) throw new AuthError(404, 'not-found', 'Account not found.');
+    const wasAlreadyVerified = row.email_verified === 1;
+    if (!wasAlreadyVerified) {
+      this.db.setEmailVerified(uid);
+      if (this.isAdminEmail(row.email)) this.db.setUserAdmin(uid, true);
+    }
+    const updated = this.db.findUserByUid(uid);
+    if (!updated) throw new AuthError(500, 'internal', 'Could not verify the account.');
+    return { user: this.publicUser(updated), wasAlreadyVerified };
+  }
+
+  /**
+   * Creates a reset token when the account exists. Callers always return the
+   * same response so this endpoint cannot be used to enumerate accounts.
+   */
+  createPasswordReset(email: string): { token: string; user: PublicUser } | null {
+    const normalized = normalizeEmail(email);
+    const row = normalized.includes('@')
+      ? this.db.findUserByEmail(normalized)
+      : this.db.findUserByUsername(normalizeUsername(normalized));
+    if (!row || this.db.isBanned(row.uid)) return null;
+    this.db.deleteEmailTokensForUser(row.uid, EMAIL_TOKEN_RESET);
+    const token = randomBytes(32).toString('base64url');
+    this.db.createEmailToken(token, row.uid, EMAIL_TOKEN_RESET, RESET_TOKEN_TTL_MS);
+    return { token, user: this.publicUser(row) };
+  }
+
+  resetPasswordWithToken(token: string, password: string): { user: PublicUser } {
+    if (typeof password !== 'string' || password.length < 8) {
+      throw new AuthError(400, 'weak-password', 'Passwords need at least 8 characters.');
+    }
+    if (password.length > 200) {
+      throw new AuthError(400, 'weak-password', 'That password is too long.');
+    }
+    const uid = this.db.consumeEmailToken(token, EMAIL_TOKEN_RESET);
+    if (!uid) {
+      throw new AuthError(400, 'invalid-token', 'That reset link is invalid or has expired.');
+    }
+    const salt = randomBytes(16).toString('hex');
+    this.db.updatePassword(uid, hashPassword(password, salt), salt);
+    this.db.deleteSessionsForUser(uid);
+    const row = this.db.findUserByUid(uid);
+    if (!row) throw new AuthError(404, 'not-found', 'Account not found.');
+    return { user: this.publicUser(row) };
+  }
+
+  // -------------------------------------------------------------- moderation
+
   setAdmin(uid: string, isAdmin: boolean): void {
+    if (!this.db.findUserByUid(uid)) {
+      throw new AuthError(404, 'not-found', 'Account not found.');
+    }
     this.db.setUserAdmin(uid, isAdmin);
+  }
+
+  banUser(uid: string, reason: string, bannedBy: string): void {
+    if (!this.db.findUserByUid(uid)) {
+      throw new AuthError(404, 'not-found', 'Account not found.');
+    }
+    this.db.banUser(uid, reason.slice(0, 200) || 'Campus rules violation', bannedBy);
+    // Keep the session row so /api/auth/me can explain the ban. Every
+    // authentication path still rejects banned users while the ban exists.
+  }
+
+  unbanUser(uid: string): boolean {
+    const removed = this.db.unbanUser(uid);
+    if (removed) this.db.deleteSessionsForUser(uid);
+    return removed;
+  }
+
+  listUsers(): UserRow[] {
+    return this.db.listUsers();
+  }
+
+  listBans(): { uid: string; reason: string; bannedBy: string; bannedMs: number }[] {
+    return this.db.listBans();
+  }
+
+  isBanned(uid: string): boolean {
+    return this.db.isBanned(uid);
+  }
+
+  /** Kept for compatibility with the old reset endpoint. */
+  resetPassword(email: string): void {
+    this.createPasswordReset(email);
   }
 }
 

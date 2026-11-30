@@ -81,6 +81,11 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      - name: Set up Node for server tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -92,6 +97,9 @@ jobs:
 
       - name: Test Nakama runtime
         run: bun run --cwd infra/nakama test
+
+      - name: Test simulation and server
+        run: bun run test
 
       - name: Verify production build
         run: bun run build
@@ -217,6 +225,20 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          APPLE_CLIENT_ID: ${{ secrets.APPLE_CLIENT_ID }}
+          APPLE_CLIENT_SECRET: ${{ secrets.APPLE_CLIENT_SECRET }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_PRIVATE_KEY: ${{ secrets.APPLE_PRIVATE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SMTP_URL: ${{ secrets.SMTP_URL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_SECURE: ${{ secrets.SMTP_SECURE }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          ADMIN_EMAILS: ${{ vars.ADMIN_EMAILS }}
           VM_HOST: ${{ steps.infrastructure.outputs.public_ip }}
           IMAGE_REF: ${{ steps.image.outputs.ref }}
         run: |
@@ -291,6 +313,21 @@ jobs:
               printf 'GOOGLE_CLIENT_ID=%s\n' "$GOOGLE_CLIENT_ID"
               printf 'GOOGLE_CLIENT_SECRET=%s\n' "$GOOGLE_CLIENT_SECRET"
             fi
+            if [ -n "${APPLE_CLIENT_ID:-}" ]; then
+              printf 'APPLE_CLIENT_ID=%s\n' "$APPLE_CLIENT_ID"
+              printf 'APPLE_CLIENT_SECRET=%s\n' "${APPLE_CLIENT_SECRET:-}"
+              printf 'APPLE_TEAM_ID=%s\n' "${APPLE_TEAM_ID:-}"
+              printf 'APPLE_KEY_ID=%s\n' "${APPLE_KEY_ID:-}"
+              printf 'APPLE_PRIVATE_KEY=%s\n' "${APPLE_PRIVATE_KEY//$'\n'/\\n}"
+            fi
+            if [ -n "${RESEND_API_KEY:-}" ]; then printf 'RESEND_API_KEY=%s\n' "$RESEND_API_KEY"; fi
+            if [ -n "${SMTP_URL:-}" ]; then printf 'SMTP_URL=%s\n' "$SMTP_URL"; fi
+            if [ -n "${SMTP_HOST:-}" ]; then printf 'SMTP_HOST=%s\n' "$SMTP_HOST"; fi
+            if [ -n "${SMTP_PORT:-}" ]; then printf 'SMTP_PORT=%s\n' "$SMTP_PORT"; fi
+            if [ -n "${SMTP_USER:-}" ]; then printf 'SMTP_USER=%s\n' "$SMTP_USER"; fi
+            if [ -n "${SMTP_PASS:-}" ]; then printf 'SMTP_PASS=%s\n' "$SMTP_PASS"; fi
+            if [ -n "${SMTP_SECURE:-}" ]; then printf 'SMTP_SECURE=%s\n' "$SMTP_SECURE"; fi
+            if [ -n "${MAIL_FROM:-}" ]; then printf 'MAIL_FROM=%s\n' "$MAIL_FROM"; fi
           } | ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee -a /etc/ntnu-campus.env >/dev/null"
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
             "sudo -n chown root:ubuntu /etc/ntnu-campus.env && sudo -n chmod 0640 /etc/ntnu-campus.env"
