@@ -80,15 +80,15 @@ Two layers protect the SQLite database:
 1. The server writes a consistent `VACUUM INTO` snapshot to
    `/var/lib/ntnu-campus/db/backups/` every 24 hours and keeps 7 days by default
    (`BACKUP_INTERVAL_HOURS`, `BACKUP_RETENTION_DAYS`).
-2. `.github/workflows/backup.yml` runs on demand, copies a snapshot off the VM
-   with SSH/SCP, and uploads it to OCI Object Storage. It uses
-   `OCI_BACKUP_BUCKET` when set, otherwise the existing `OCI_STATE_BUCKET`,
-   under the `ntnu-campus-backups/` prefix. GitHub only executes scheduled
-   workflows from the default branch, which is intentionally frozen here, so
-   trigger it manually or from an external scheduler.
+2. The `backup` job in `.github/workflows/deploy.yml` runs on demand, copies a
+   snapshot off the VM with SSH/SCP, and uploads it to OCI Object Storage. It
+   uses `OCI_BACKUP_BUCKET` when set, otherwise the existing `OCI_STATE_BUCKET`,
+   under the `ntnu-campus-backups/` prefix. GitHub only accepts dispatches for
+   workflows that exist on the default branch, which is intentionally frozen
+   here, so the job lives in `deploy.yml`.
 
 ```bash
-gh workflow run backup.yml --ref deploy
+gh workflow run deploy.yml --ref deploy -f backup_only=true
 ```
 
 Admins can also create a snapshot from the Admin Control Center's

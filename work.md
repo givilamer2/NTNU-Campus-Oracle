@@ -47,7 +47,7 @@ dependency.
 | Boot volume | 50 GB |
 | Data volume | 50 GB, `/dev/oracleoci/oraclevdb` → `/var/lib/ntnu-campus` |
 | Terraform state | OCI bucket `ntnu-campus-tfstate` |
-| Backups | Daily local snapshots + on-demand GitHub Actions → OCI Object Storage |
+| Backups | Daily local snapshots + on-demand deploy-workflow backup → OCI Object Storage |
 | Always Free usage | 2/4 OCPU, 50/200 GB storage — within limits |
 
 Both the instance and the data volume have `prevent_destroy`.
@@ -63,12 +63,12 @@ Both the instance and the data volume have `prevent_destroy`.
 - Push-triggered deploys are working again (verified by runs `46322938342`,
   `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
 - Read-only Always Free audit: `gh workflow run deploy.yml --ref deploy -f audit_only=true`.
-- `.github/workflows/backup.yml` creates a consistent SQLite backup inside the
-  container, copies it off the VM, and uploads it to OCI Object Storage. Run it
-  with `gh workflow run backup.yml --ref deploy`. GitHub only executes `schedule`
-  workflows from the default branch, and `main` is intentionally frozen, so the
-  schedule is latent until that policy changes; the VM's own daily snapshots
-  remain active through `server/backups.ts`.
+- The deploy workflow's `backup` job creates a consistent SQLite backup inside
+  the container, copies it off the VM, and uploads it to OCI Object Storage. Run
+  it with `gh workflow run deploy.yml --ref deploy -f backup_only=true`.
+  GitHub only accepts dispatches for workflows that exist on the default branch,
+  so the backup lives in `deploy.yml` rather than a separate scheduled file;
+  the VM's own daily snapshots remain active through `server/backups.ts`.
 
 ### Blockers found and fixed
 
@@ -191,7 +191,7 @@ bun run test                               # 41 tests
 bun scripts/load-test.mjs --players 250 --spread   # relay load test
 bun scripts/import-firebase.mjs --input export.json --db data/campus.sqlite
 gh workflow run deploy.yml --ref deploy
-gh workflow run backup.yml --ref deploy
+gh workflow run deploy.yml --ref deploy -f backup_only=true
 ```
 
 ---

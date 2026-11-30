@@ -112,13 +112,13 @@ back to the previous image automatically.
 Backups:
 
 ```bash
-gh workflow run backup.yml --ref deploy   # manual
+gh workflow run deploy.yml --ref deploy -f backup_only=true
 ```
 
-The workflow creates a SQLite snapshot, copies it off the VM, and uploads it to
-OCI Object Storage. GitHub only executes `schedule` workflows from the default
-branch; since `main` is frozen, run it with workflow_dispatch or an external
-scheduler. The server's own daily local snapshots remain active.
+The `backup` job creates a SQLite snapshot, copies it off the VM, and uploads
+it to OCI Object Storage. GitHub only accepts dispatches for workflows that
+exist on the default branch; since `main` is frozen, the job lives in
+`deploy.yml`. The server's own daily local snapshots remain active.
 
 ### Data safety
 
