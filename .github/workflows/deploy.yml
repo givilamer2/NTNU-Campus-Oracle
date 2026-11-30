@@ -20,6 +20,7 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write
 
 concurrency:
   group: oracle-production
@@ -39,13 +40,29 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Authenticate to Google Cloud
+        id: gcp-auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Load deployment secrets from Google Secret Manager
+        id: gcp-secrets
+        uses: google-github-actions/get-secretmanager-secrets@v3
+        with:
+          secrets: |-
+            oci_private_key:${{ vars.GCP_PROJECT_ID }}/ntnu-oci-private-key
+            deploy_ssh_private_key:${{ vars.GCP_PROJECT_ID }}/ntnu-deploy-ssh-key
+            duckdns_token:${{ vars.GCP_PROJECT_ID }}/ntnu-duckdns-token
 
       - name: Prepare OCI signing key
         env:
-          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_PRIVATE_KEY: ${{ steps.gcp-secrets.outputs.oci_private_key }}
         run: |
           set -euo pipefail
-          test -n "$OCI_PRIVATE_KEY" || { echo "::error::Set the OCI_PRIVATE_KEY repository secret."; exit 1; }
+          test -n "$OCI_PRIVATE_KEY" || { echo "::error::Could not load OCI_PRIVATE_KEY from Google Secret Manager."; exit 1; }
           install -m 700 -d "$RUNNER_TEMP/oci"
           printf '%s' "$OCI_PRIVATE_KEY" | openssl rsa -traditional -out "$RUNNER_TEMP/oci/oci_api_key.pem" >/dev/null 2>&1
           chmod 600 "$RUNNER_TEMP/oci/oci_api_key.pem"
@@ -74,13 +91,29 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Authenticate to Google Cloud
+        id: gcp-auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Load deployment secrets from Google Secret Manager
+        id: gcp-secrets
+        uses: google-github-actions/get-secretmanager-secrets@v3
+        with:
+          secrets: |-
+            oci_private_key:${{ vars.GCP_PROJECT_ID }}/ntnu-oci-private-key
+            deploy_ssh_private_key:${{ vars.GCP_PROJECT_ID }}/ntnu-deploy-ssh-key
+            duckdns_token:${{ vars.GCP_PROJECT_ID }}/ntnu-duckdns-token
 
       - name: Prepare OCI signing key
         env:
-          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_PRIVATE_KEY: ${{ steps.gcp-secrets.outputs.oci_private_key }}
         run: |
           set -euo pipefail
-          test -n "$OCI_PRIVATE_KEY" || { echo "::error::Set the OCI_PRIVATE_KEY repository secret."; exit 1; }
+          test -n "$OCI_PRIVATE_KEY" || { echo "::error::Could not load OCI_PRIVATE_KEY from Google Secret Manager."; exit 1; }
           install -m 700 -d "$RUNNER_TEMP/oci"
           printf '%s' "$OCI_PRIVATE_KEY" | openssl rsa -traditional -out "$RUNNER_TEMP/oci/oci_api_key.pem" >/dev/null 2>&1
           chmod 600 "$RUNNER_TEMP/oci/oci_api_key.pem"
@@ -100,11 +133,11 @@ jobs:
 
       - name: Prepare SSH connection
         env:
-          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ steps.gcp-secrets.outputs.deploy_ssh_private_key }}
           SSH_HOST_KEY_FINGERPRINT: ${{ secrets.SSH_HOST_KEY_FINGERPRINT }}
         run: |
           set -euo pipefail
-          test -n "$DEPLOY_SSH_PRIVATE_KEY" || { echo "::error::Set the DEPLOY_SSH_PRIVATE_KEY repository secret."; exit 1; }
+          test -n "$DEPLOY_SSH_PRIVATE_KEY" || { echo "::error::Could not load DEPLOY_SSH_PRIVATE_KEY from Google Secret Manager."; exit 1; }
           test -n "$SSH_HOST_KEY_FINGERPRINT" || { echo "::error::Set the SSH_HOST_KEY_FINGERPRINT repository secret."; exit 1; }
           install -m 700 -d "$RUNNER_TEMP/ssh"
           printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/key"
@@ -173,6 +206,22 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Authenticate to Google Cloud
+        id: gcp-auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Load deployment secrets from Google Secret Manager
+        id: gcp-secrets
+        uses: google-github-actions/get-secretmanager-secrets@v3
+        with:
+          secrets: |-
+            oci_private_key:${{ vars.GCP_PROJECT_ID }}/ntnu-oci-private-key
+            deploy_ssh_private_key:${{ vars.GCP_PROJECT_ID }}/ntnu-deploy-ssh-key
+            duckdns_token:${{ vars.GCP_PROJECT_ID }}/ntnu-duckdns-token
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -204,9 +253,9 @@ jobs:
 
       - name: Validate deployment prerequisites
         env:
-          DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
-          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
-          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          DUCKDNS_TOKEN: ${{ steps.gcp-secrets.outputs.duckdns_token }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ steps.gcp-secrets.outputs.deploy_ssh_private_key }}
+          OCI_PRIVATE_KEY: ${{ steps.gcp-secrets.outputs.oci_private_key }}
         run: |
           set -euo pipefail
           missing=0
@@ -219,13 +268,13 @@ jobs:
             missing=1
           fi
           if [ -z "$OCI_PRIVATE_KEY" ]; then
-            echo "::error::Set the OCI_PRIVATE_KEY repository secret."
+            echo "::error::Could not load OCI_PRIVATE_KEY from Google Secret Manager."
             missing=1
           elif ! install -m 700 -d "$RUNNER_TEMP/oci" \
             || ! printf '%s' "$OCI_PRIVATE_KEY" | openssl rsa -check -noout >/dev/null 2>&1 \
             || ! printf '%s' "$OCI_PRIVATE_KEY" |
               openssl rsa -traditional -out "$RUNNER_TEMP/oci/oci_api_key.pem" >/dev/null 2>&1; then
-            echo "::error::OCI_PRIVATE_KEY must be a valid unencrypted RSA PEM private key."
+            echo "::error::The OCI_PRIVATE_KEY Secret Manager value must be an unencrypted RSA PEM private key."
             missing=1
           else
             chmod 600 "$RUNNER_TEMP/oci/oci_api_key.pem"
@@ -237,11 +286,11 @@ jobs:
             echo "TF_VAR_private_key_path=$RUNNER_TEMP/oci/oci_api_key.pem" >> "$GITHUB_ENV"
           fi
           if [ -z "$DUCKDNS_TOKEN" ]; then
-            echo "::error::Set the DUCKDNS_TOKEN repository secret."
+            echo "::error::Could not load DUCKDNS_TOKEN from Google Secret Manager."
             missing=1
           fi
           if [ -z "$DEPLOY_SSH_PRIVATE_KEY" ]; then
-            echo "::error::Set the DEPLOY_SSH_PRIVATE_KEY repository secret."
+            echo "::error::Could not load DEPLOY_SSH_PRIVATE_KEY from Google Secret Manager."
             missing=1
           fi
           exit "$missing"
@@ -299,7 +348,7 @@ jobs:
       - name: Update DuckDNS record
         env:
           DUCKDNS_DOMAIN: ${{ steps.infrastructure.outputs.duckdns_domain }}
-          DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
+          DUCKDNS_TOKEN: ${{ steps.gcp-secrets.outputs.duckdns_token }}
           PUBLIC_IP: ${{ steps.infrastructure.outputs.public_ip }}
         run: |
           set -euo pipefail
@@ -316,7 +365,7 @@ jobs:
 
       - name: Deploy to Oracle VM
         env:
-          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ steps.gcp-secrets.outputs.deploy_ssh_private_key }}
           SSH_HOST_KEY_FINGERPRINT: ${{ secrets.SSH_HOST_KEY_FINGERPRINT }}
           GHCR_USERNAME: ${{ github.repository_owner }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

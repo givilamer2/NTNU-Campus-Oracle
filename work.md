@@ -15,14 +15,12 @@ Update this file instead of keeping a separate handover document.
 - The full deployment history and all workflows were moved into `main` in this repository. The old `deploy` branch was removed.
 - Repository variables were copied.
 - `SSH_HOST_KEY_FINGERPRINT` was derived from the live VM and set.
-- The following repository secrets must be added manually before CI/CD can
-  deploy or back up. GitHub never exposes existing secret values, so they
-  cannot be copied by git or the API:
-  - `DEPLOY_SSH_PRIVATE_KEY`
-  - `OCI_PRIVATE_KEY`
-  - `DUCKDNS_TOKEN`
-- The original repository remains deployable until those secrets are added and
-  a green deploy is confirmed here.
+- Deployment credentials are stored in Google Secret Manager and fetched via
+  Workload Identity Federation. Setup links and a one-command bootstrap are in
+  [docs/GCP_SECRET_MANAGER.md](./docs/GCP_SECRET_MANAGER.md).
+- GitHub still needs `SSH_HOST_KEY_FINGERPRINT`; it has already been derived
+  from the live VM and set in this repository.
+- The original repository remains deployable as a rollback reference.
 
 ---
 

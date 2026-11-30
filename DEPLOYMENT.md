@@ -22,9 +22,9 @@ The OCI user used by GitHub Actions needs permission to read, create, inspect, a
 
 ### 2. Create OCI and SSH keys
 
-In the OCI Console, open your Terraform user's **API Keys** and add an API signing key. Use an **unencrypted PEM key** for this non-interactive GitHub Actions workflow. Upload the public key to OCI, note its fingerprint, and store the private PEM only as the `OCI_PRIVATE_KEY` GitHub secret. Do not paste it into chat or commit it. The Terraform compartment defaults to your tenancy root; `OCI_COMPARTMENT_OCID` can be omitted unless using another compartment.
+In the OCI Console, open your Terraform user's **API Keys** and add an API signing key. Use an **unencrypted PEM key** for this non-interactive GitHub Actions workflow. Upload the public key to OCI, note its fingerprint, and store the private PEM in Google Secret Manager as `ntnu-oci-private-key` (see [docs/GCP_SECRET_MANAGER.md](./docs/GCP_SECRET_MANAGER.md)). Do not paste it into chat or commit it. The Terraform compartment defaults to your tenancy root; `OCI_COMPARTMENT_OCID` can be omitted unless using another compartment.
 
-Create a separate SSH keypair for the VM. The public half is the `SSH_PUBLIC_KEY` repository variable and the private half is the `DEPLOY_SSH_PRIVATE_KEY` repository secret. GitHub-hosted runner IPs change, so `SSH_ALLOWED_CIDR` must be `0.0.0.0/0` unless using a fixed self-hosted runner. The VM disables SSH password and root login, and the workflow pins its host key.
+Create a separate SSH keypair for the VM. The public half is the `SSH_PUBLIC_KEY` repository variable and the private half is stored in Google Secret Manager as `ntnu-deploy-ssh-key`. GitHub-hosted runner IPs change, so `SSH_ALLOWED_CIDR` must be `0.0.0.0/0` unless using a fixed self-hosted runner. The VM disables SSH password and root login, and the workflow pins its host key.
 
 The OCI region defaults to `eu-amsterdam-1`; Terraform selects an availability domain automatically.
 
@@ -48,11 +48,26 @@ In the repository's [Settings → Secrets and variables → Actions](https://git
 | `SSH_ALLOWED_CIDR` | `0.0.0.0/0` for GitHub-hosted runners |
 | `OCI_COMPARTMENT_OCID` | Optional; omit to use the tenancy root |
 
+Add these **Google Cloud variables** (used by Workload Identity Federation and Secret Manager):
+
+| Variable | Value |
+| --- | --- |
+| `GCP_PROJECT_ID` | Google Cloud project ID |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Full provider resource name from the bootstrap script |
+| `GCP_SERVICE_ACCOUNT` | `ntnu-campus-deployer@<project>.iam.gserviceaccount.com` |
+
+Create the three deployment values in Google Secret Manager:
+
+- `ntnu-oci-private-key` — unencrypted RSA PEM private half of the OCI API signing key
+- `ntnu-deploy-ssh-key` — private half of the VM deployment SSH keypair
+- `ntnu-duckdns-token` — DuckDNS update token
+
+See [docs/GCP_SECRET_MANAGER.md](./docs/GCP_SECRET_MANAGER.md) for the one-command
+Cloud Shell bootstrap and the console links.
+
 Add these **repository secrets**:
 
-- `OCI_PRIVATE_KEY`: the unencrypted RSA PEM private half of the OCI API signing key, including its PEM header/footer. The workflow validates and normalizes it into a protected temporary key file without printing it.
-- `DEPLOY_SSH_PRIVATE_KEY`: the private half of the VM deployment SSH keypair.
-- `DUCKDNS_TOKEN`: the update token shown in your DuckDNS account.
+- `SSH_HOST_KEY_FINGERPRINT`: add this after the first run creates the VM.
 - `GEMINI_API_KEY` (optional): enables Gemma 4 NPC dialogue. Without it the
   built-in bilingual local campus brain is used.
 - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (optional): Google sign-in.
@@ -60,11 +75,10 @@ Add these **repository secrets**:
   `APPLE_TEAM_ID` + `APPLE_KEY_ID` + `APPLE_PRIVATE_KEY` (optional): Apple sign-in.
 - `RESEND_API_KEY` or `SMTP_URL` / `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` /
   `SMTP_PASS`, plus `MAIL_FROM` (optional): verification and password-reset email.
-- `SSH_HOST_KEY_FINGERPRINT`: add this after the first run creates the VM.
 
-The deployment workflow is configured for the requested `ntnucampus` label. The repository is private, so the image is pushed to GHCR privately too. This repository was migrated from `givilamer2/NTNU-Campus`; GitHub does not copy Actions secrets, so the three deployment secrets must be added here before the first successful run. The workflow uses its short-lived `GITHUB_TOKEN` to publish and pull the image; after the first image is published, make sure the package grants this repository's Actions workflow access if prompted.
+The deployment workflow is configured for the requested `ntnucampus` label. The repository is private, so the image is pushed to GHCR privately too. This repository was migrated from `givilamer2/NTNU-Campus`. Deployment credentials now live in Google Secret Manager; the workflow uses GitHub OIDC, so no long-lived Google service-account key is stored in GitHub. The workflow uses its short-lived `GITHUB_TOKEN` to publish and pull the image; after the first image is published, make sure the package grants this repository's Actions workflow access if prompted.
 
-Set `DUCKDNS_TOKEN` before the first run. After Terraform creates the VM, the workflow reports its ED25519 host-key fingerprint and stops rather than connecting if `SSH_HOST_KEY_FINGERPRINT` is unset or does not match. Verify the fingerprint, save it as that repository secret, then rerun the workflow. From a trusted machine, you can inspect the host key with:
+Set the `ntnu-duckdns-token` Secret Manager value before the first run. After Terraform creates the VM, the workflow reports its ED25519 host-key fingerprint and stops rather than connecting if `SSH_HOST_KEY_FINGERPRINT` is unset or does not match. Verify the fingerprint, save it as that repository secret, then rerun the workflow. From a trusted machine, you can inspect the host key with:
 
 ```bash
 ssh-keyscan -t ed25519 <public-ip> 2>/dev/null > known_hosts

@@ -13,8 +13,9 @@ These come from the repository owner and are not negotiable.
    branch.** Develop on `feature-branch`, then merge into `main` to deploy. Do
    not recreate the old `deploy` branch.
 2. **Never ask for secrets in chat.** No API keys, tokens, private keys, or
-   passwords pasted into a conversation. Configure them through the GitHub
-   Actions secrets UI or the provider's own console.
+   passwords pasted into a conversation. Configure deployment credentials in
+   Google Secret Manager (see `docs/GCP_SECRET_MANAGER.md`) and other optional
+   values in the provider's own console or GitHub Actions secrets UI.
 3. **Never commit secrets.** No `.env`, no PEM files, no tokens in source.
 4. **Never put firewall or volume setup in `cloud-init.yaml.tftpl`.** Changing
    `user_data` forces instance replacement, which `lifecycle.prevent_destroy`
@@ -67,6 +68,7 @@ Caddy (:443, automatic TLS)  ──►  Bun + Express container (:3000)
 | Rate limits | `server/rate-limit.ts` |
 | Email | `server/mailer.ts` — Resend/SMTP, dev links outside production |
 | Backups | `server/backups.ts`, `server/backup-cli.ts` |
+| Deployment secrets | Google Secret Manager, fetched via GitHub OIDC Workload Identity Federation |
 | Optional Google OAuth | `server/google-oauth.ts` |
 | Optional Apple OAuth | `server/apple-oauth.ts` |
 | OIDC verification | `server/oidc.ts` |
