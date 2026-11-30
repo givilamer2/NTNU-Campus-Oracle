@@ -87,6 +87,8 @@ Both the instance and the data volume have `prevent_destroy`.
   creates a consistent SQLite backup inside the container, copies it off the
   VM, and uploads it to OCI Object Storage. Run it explicitly with
   `gh workflow run deploy.yml --ref main -f backup_only=true`.
+- Replace only the game with a prebuilt image:
+  `gh workflow run deploy-game.yml --ref main -f game_image=ghcr.io/OWNER/REPOSITORY:<sha>-game`.
 - The VM's own daily local snapshots remain active through `server/backups.ts`.
 
 ### Decoupled API and game
@@ -104,6 +106,8 @@ Both the instance and the data volume have `prevent_destroy`.
 - Production run `46485448113` deployed both images and exposed `127.0.0.1:3001`
   (API) and `127.0.0.1:3000` (game). Public `/api/health` is served by Express,
   `/` by nginx, and `/healthz` returns `ok`.
+- `deploy-game.yml` accepts a prebuilt `-game` image and replaces only the game
+  container, leaving the API and data volume untouched.
 - Browser smoke test against production opened `wss://ntnucampus.duckdns.org/ws`
   and entered Play Mode with no page or console errors.
 - Backup run `46486266547` succeeded against the renamed `ntnu-campus-api`
@@ -237,6 +241,7 @@ bun scripts/load-test.mjs --players 250 --spread   # relay load test
 bun scripts/import-firebase.mjs --input export.json --db data/campus.sqlite
 gh workflow run deploy.yml --ref main
 gh workflow run deploy.yml --ref main -f backup_only=true
+gh workflow run deploy-game.yml --ref main -f game_image=ghcr.io/OWNER/REPOSITORY:<sha>-game
 ```
 
 ---

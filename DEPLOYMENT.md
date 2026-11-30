@@ -172,7 +172,14 @@ The game contract is deliberately small:
 - serve `GET /healthz` as `ok`;
 - leave `/api` and `/ws` to the proxy.
 
-An AI Studio export that uses Firebase can replace the current game without changing the API. Build that export into an nginx image using the same runtime pattern as `Dockerfile.game` and `infra/game/nginx.conf`, publish it under the `-game` tag, and deploy it alongside the current API image. The backend database and auth do not need to be rebuilt or migrated for a game-only swap.
+An AI Studio export that uses Firebase can replace the current game without changing the API. Build that export into an nginx image using the same runtime pattern as `Dockerfile.game` and `infra/game/nginx.conf`, publish it under the `-game` tag, then deploy only that image:
+
+```bash
+gh workflow run deploy-game.yml --ref main \
+  -f game_image=ghcr.io/OWNER/REPOSITORY:<full-commit-sha>-game
+```
+
+The game-only workflow pulls the image, replaces only `ntnu-campus-game`, checks `/healthz` and `/`, and leaves the API container, Caddy routes, and SQLite data untouched. If the new game fails its health check, the previous game container is restored. The full `deploy.yml` path remains the release path for both images together.
 
 ## Important
 

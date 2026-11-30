@@ -119,6 +119,16 @@ applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
 A failed health check rolls the pair back automatically. `Dockerfile.api`
 contains no game bundle; `Dockerfile.game` contains no server code or database.
 
+To replace only the game with a prebuilt image:
+
+```bash
+gh workflow run deploy-game.yml --ref main \
+  -f game_image=ghcr.io/OWNER/REPOSITORY:<full-commit-sha>-game
+```
+
+The game-only workflow leaves the API container, Caddy routes, and data volume
+untouched and restores the previous game if the new one fails its health check.
+
 Backups:
 
 ```bash
