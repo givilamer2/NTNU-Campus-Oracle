@@ -39,9 +39,9 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Automatic rollback to the previous image on failed health check
 - [x] Push-triggered deploys verified working (run 46485448113 and earlier)
 - [x] Scheduled + on-demand off-site SQLite backup job (`deploy.yml`) — verified upload to OCI Object Storage
-- [x] Lightweight Glances VM monitor at `https://<domain>:9443/`, basic-auth protected
+- [x] Lightweight Beszel hub + agent monitor at `https://<domain>:9443/`, built-in login
 - [x] Admin-panel **VM Monitor** button in both game builds
-- [x] Monitor verified: 401 anonymous, 200 authenticated, host CPU/MEM/disk/containers visible
+- [x] Monitor verified: login page 200, first-user login 200, agent `up`, CPU/MEM/disk/load/network visible
 - [x] Owner SSH key added to the live VM (`ubuntu` authorized_keys, fingerprint
       `SHA256:GfGPmhkjxxi3vCewGZenzKWIqmFvMaz75DmSadJ/6C8`)
 

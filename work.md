@@ -43,7 +43,7 @@ Caddy (:443, automatic TLS)
   ├── everything else ──►  game container (:3000, nginx)
   │                           ├── custom: Vite build in src/
   │                           └── firebase: legacy snapshot in firebase-game/
-  └── https://<domain>:9443 ─►  Glances monitor (:61208, basic auth)
+  └── https://<domain>:9443 ─►  Beszel hub (:8090) + agent
 ```
 
 The API and game are separate Docker images. `Dockerfile.api` has no game
@@ -74,7 +74,7 @@ dependency.
 | Data volume | 50 GB, `/dev/oracleoci/oraclevdb` → `/var/lib/ntnu-campus` |
 | Terraform state | OCI bucket `ntnu-campus-tfstate` |
 | Backups | Daily local snapshots + on-demand deploy-workflow backup → OCI Object Storage |
-| VM monitor | Glances `4.5.9` on `127.0.0.1:61208`, Caddy basic-auth `:9443` |
+| VM monitor | Beszel `0.21.2` hub + agent on `127.0.0.1:8090`, Caddy TLS `:9443` |
 | Always Free usage | 2/4 OCPU, 50/200 GB storage — within limits |
 
 Both the instance and the data volume have `prevent_destroy`.
@@ -114,11 +114,13 @@ Both the instance and the data volume have `prevent_destroy`.
 - The game contract is port 80 and SPA fallback at `/`; `/healthz` is optional.
   An AI Studio build that uses Firebase can replace the game image without
   changing the API.
-- A Glances container provides CPU, memory, disk, network, and Docker container
-  stats at `https://<domain>:9443/`, protected by Caddy basic auth. The admin
-  panel in both game builds has a **VM Monitor** button. Credentials live in
-  the git-ignored local `.monitor-credentials` file and the GitHub
-  `MONITOR_PASSWORD` secret.
+- Beszel hub + agent provide CPU, memory, disk, network, load, and Docker
+  container charts with history at `https://<domain>:9443/`, behind Beszel's
+  built-in login. The admin panel in both game builds has a **VM Monitor**
+  button. Credentials live in the git-ignored local `.monitor-credentials` file
+  and the GitHub `MONITOR_PASSWORD` secret; login email is
+  `givilamer2@gmail.com`. The agent uses a shared socket and universal token and
+  auto-registers as `ntnucampus`.
 - Production run `46485448113` deployed both images and exposed `127.0.0.1:3001`
   (API) and `127.0.0.1:3000` (game). Public `/api/health` is served by Express,
   `/` by nginx, and `/healthz` returns `ok`.
@@ -250,8 +252,8 @@ Verified in headless Chromium against a fresh local server:
 | Config-selected custom deploy | runs `46487924432`, `46488833909` green; `backend: custom` built and deployed both images |
 | Firebase mode deploy | run `46511877078` green; vendored legacy Firebase game built and deployed |
 | Firebase production browser | Play Mode entered, Firestore 200 reads/writes, no `/ws` socket, no console errors |
-| VM monitor deploy | run `46518355494` green; Glances `:9443` returns 401 anonymous / 200 authenticated |
-| VM monitor metrics | CPU/MEM/disk/network and Docker container stats visible; Glances container ~91 MB |
+| VM monitor deploy | run `46523355707` green; hub UI 200, first user login 200, agent system `up` |
+| VM monitor metrics | CPU ~4.5%, memory ~6.9%, disk 17.3%, load, network, uptime visible in Beszel |
 | Admin monitor button | `VM Monitor` link built into both admin panels; opens `https://<host>:9443/` |
 | SSH owner key | runs `46521338364`/`46521434392` green; `authorized_keys` has 2 entries and the operation is idempotent (`SHA256:GfGPmhkjxxi3vCewGZenzKWIqmFvMaz75DmSadJ/6C8`) |
 | Auth HUD / Google popup | run `46516276115` green; pointer unlocked on entry, Sign In modal opened, Google popup reached accounts.google.com |
