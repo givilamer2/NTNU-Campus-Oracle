@@ -122,7 +122,7 @@ browser; links are logged server-side instead.
 
 ## Deploy and operate
 
-Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes the API image and either the current game image or the configured Firebase image, applies Terraform, pulls both images on the VM, replaces both containers, writes the Caddy route split, and checks the API, game health endpoint, and public HTTPS. On health-check failure it restores the prior API/game pair (or the previous single-container image during the first migration).
+Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes the API image and either the current game image or the configured Firebase image, applies Terraform, pulls both images on the VM, replaces both containers, writes the Caddy route split, and checks the API, game root, and public HTTPS. On health-check failure it restores the prior API/game pair (or the previous single-container image during the first migration).
 
 Useful VM commands:
 
@@ -174,8 +174,8 @@ deploy reads it:
   `firebaseImage`; that image talks to Firebase directly. The API container is
   still deployed and remains at `/api`, so switching back is non-destructive.
 
-The Firebase image must be immutable and follow the game contract (port 80,
-SPA fallback, `/healthz`), with a full-commit tag:
+The Firebase image must be immutable, ARM64, and follow the game contract (port
+80 and SPA fallback at `/`), with a full-commit tag:
 
 ```json
 {
@@ -211,8 +211,8 @@ The separate stack keeps local state in the `campus-data` volume. The older `com
 The game contract is deliberately small:
 
 - listen on container port `80`;
-- serve the SPA at `/` with history fallback;
-- serve `GET /healthz` as `ok`;
+- serve the SPA at `/` with history fallback (any 2xx is treated as healthy);
+- optionally serve `GET /healthz`; the current game image returns `ok`;
 - leave `/api` and `/ws` to the proxy.
 
 An AI Studio export that uses Firebase can replace the current game without changing the API. Build that export into an nginx image using the same runtime pattern as `Dockerfile.game` and `infra/game/nginx.conf`, publish it under the `-game` tag, then deploy only that image:
@@ -222,7 +222,7 @@ gh workflow run deploy-game.yml --ref main \
   -f game_image=ghcr.io/OWNER/REPOSITORY:<full-commit-sha>-game
 ```
 
-The game-only workflow pulls the image, replaces only `ntnu-campus-game`, checks `/healthz` and `/`, and leaves the API container, Caddy routes, and SQLite data untouched. If the new game fails its health check, the previous game container is restored. The full `deploy.yml` path remains the release path for both images together.
+The game-only workflow pulls the image, replaces only `ntnu-campus-game`, checks `/`, and leaves the API container, Caddy routes, and SQLite data untouched. If the new game fails its health check, the previous game container is restored. The full `deploy.yml` path remains the release path for both images together.
 
 ## Important
 

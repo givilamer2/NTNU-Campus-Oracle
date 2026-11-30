@@ -48,8 +48,7 @@ fi
 
 healthy=0
 for _attempt in $(seq 1 30); do
-  if curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:3000/healthz" >/dev/null \
-    && curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:3000/" >/dev/null; then
+  if curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:3000/" >/dev/null; then
     healthy=1
     break
   fi

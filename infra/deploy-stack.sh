@@ -145,7 +145,6 @@ restore_caddyfile() {
 wait_for_health() {
   for _attempt in $(seq 1 30); do
     if curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${API_PORT}/api/health" >/dev/null \
-      && curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${GAME_PORT}/healthz" >/dev/null \
       && curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${GAME_PORT}/" >/dev/null; then
       return 0
     fi

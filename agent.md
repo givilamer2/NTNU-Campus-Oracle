@@ -224,7 +224,7 @@ curl -s https://ntnucampus.duckdns.org/api/health
 | `bun install --frozen-lockfile` after changing deps | Fails; regenerate `bun.lock` with `bun install` |
 | Adding a file under `server/` | Must also be copied in the `Dockerfile.api` runtime stage |
 | Recombining API and game into one image | Breaks the explicit split and the AI Studio replacement path |
-| Changing the game contract | The game image must listen on 80, serve SPA fallback, and answer `/healthz` |
+| Changing the game contract | The game image must listen on 80 and serve the SPA at `/`; `/healthz` is optional |
 | Hardcoding the backend choice | Use `config/game-backend.json`; the deploy workflow selects the image from it |
 | Assuming push-to-deploy is broken | Pushes to `main` deploy; manual dispatch is also available |
 | Trusting `DEPLOYMENT.md` history | It described Firebase long after the migration; keep docs current |
