@@ -26,7 +26,10 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Split deployment verified in production: run `46485448113`
 - [x] Game-only deploy workflow for replacing only the frontend image — run `46486679208`
 - [x] Single config switch for custom vs Firebase game: `config/game-backend.json`
-      (custom path verified in runs `46487924432` and `46488833909`; Firebase branch awaits an image)
+      (custom path verified in runs `46487924432`/`46488833909`)
+- [x] Vendored legacy Firebase game + `Dockerfile.game.firebase`
+- [x] Firebase mode verified live in production: run `46511877078`; Firestore
+      reads/writes succeed, `/ws` is not proxied
 - [x] Backup verified against the renamed API container: run `46486266547`
 - [x] Public HTTPS unblocked (VM iptables was rejecting 80/443)
 - [x] Always Free audit job — within limits (2/4 OCPU, 50/200 GB storage)
@@ -37,7 +40,10 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 
 ### Backend
 
-- [x] Firebase fully removed — 0 imports, package uninstalled, rules/config deleted
+- [x] Firebase fully removed from the current custom game — 0 imports
+- [x] Legacy Firebase snapshot vendored under `firebase-game/` for the config switch
+- [ ] Firebase email/password sign-in is disabled in the old project; Google
+      sign-in is enabled. Enable password sign-in in Firebase Console if needed.
 - [x] SQLite storage with JSON1 queries (`server/db.ts`)
 - [x] Own auth: scrypt passwords, 30-day session tokens, server-side ownership
 - [x] REST API for all 12 collections (`server/api.ts`)

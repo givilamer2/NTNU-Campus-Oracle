@@ -1,6 +1,6 @@
 # Oracle Cloud GitOps deployment
 
-After the one-time setup below, every push to `main` type-checks and builds the app, publishes a private ARM64 API image (and either the current game image or a configured prebuilt Firebase game image) to GHCR, applies Terraform, and rolls them out to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
+After the one-time setup below, every push to `main` type-checks and builds the app, publishes a private ARM64 API image and the selected game image (current custom build, vendored legacy Firebase build, or configured prebuilt Firebase image) to GHCR, applies Terraform, and rolls them out to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
 
 ## What this provisions
 
@@ -122,7 +122,7 @@ browser; links are logged server-side instead.
 
 ## Deploy and operate
 
-Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes the API image and either the current game image or the configured Firebase image, applies Terraform, pulls both images on the VM, replaces both containers, writes the Caddy route split, and checks the API, game root, and public HTTPS. On health-check failure it restores the prior API/game pair (or the previous single-container image during the first migration).
+Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes the API image and the selected game image, applies Terraform, pulls both images on the VM, replaces both containers, writes the Caddy route split, and checks the API, game root, and public HTTPS. On health-check failure it restores the prior API/game pair (or the previous single-container image during the first migration).
 
 Useful VM commands:
 

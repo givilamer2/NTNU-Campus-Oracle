@@ -47,14 +47,15 @@ Caddy (:443, automatic TLS)
 
 The API and game are separate Docker images. `Dockerfile.api` has no game
 bundle; `Dockerfile.game` has no server code or database. Caddy is the only
-public listener, so the browser still uses one origin and the existing
-same-origin `/api` and `/ws` client code keeps working.
+public listener, so both game variants still use one origin. The custom game
+uses `/api` and `/ws`; the legacy Firebase game uses Firestore and only calls
+`/api` for NPC dialogue.
 
-**Firebase is fully removed from the current game.** No Firestore, no RTDB, no
-Firebase Auth, no Google identity dependency. The `firebase` package is
-uninstalled and all rules/config files are deleted. The separate game image is
-the intended place for a future AI Studio/Firebase frontend; the API image must
-stay Firebase-free.
+**The current custom game is Firebase-free.** No Firestore, no RTDB, no Firebase
+Auth, no Google identity dependency. The `firebase` package is uninstalled from
+the root app and all rules/config files are deleted there. A vendored legacy
+Firebase game now lives in `firebase-game/` and is selected by
+`config/game-backend.json`; the API image stays Firebase-free.
 
 **The native relay is the realtime backend.** `server/player-relay.ts` validates
 movement speed, sends corrections, publishes 10 Hz area-of-interest snapshots,
@@ -82,7 +83,7 @@ Both the instance and the data volume have `prevent_destroy`.
 
 ### Deployment pipeline
 
-- GitHub Actions workflow `.github/workflows/deploy.yml` builds the ARM64 API image and either the current game image or the configured prebuilt Firebase image, pushes the applicable image(s) to GHCR,
+- GitHub Actions workflow `.github/workflows/deploy.yml` builds the ARM64 API image and the selected game image (current custom, vendored legacy Firebase, or configured prebuilt), pushes the applicable image(s) to GHCR,
   applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
 - Push-triggered deploys are working again (verified by runs `46485448113`,
   `46322938342`, `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
@@ -122,11 +123,15 @@ Both the instance and the data volume have `prevent_destroy`.
   deployed either way, so switching back is safe. In Firebase mode Caddy leaves
   `/ws` unproxied so the old game falls back to Firestore.
 - Production runs `46487924432` and `46488833909` verified the `custom` config
-  path: the API and current game image were built and deployed, and public
-  health stayed green. The `firebase` branch is wired but not exercised because
-  no Firebase game image exists yet.
-- Browser smoke test against production opened `wss://ntnucampus.duckdns.org/ws`
-  and entered Play Mode with no page or console errors.
+  path. Run `46511877078` switched production to `backend: firebase`, built the
+  vendored legacy Firebase game, and passed public health. Browser testing hit
+  Firestore reads/writes with 200 responses; `/ws` returns 404 and is not
+  proxied. Google sign-in is enabled in the old Firebase project; email/password
+  sign-in is disabled there.
+- Custom-mode browser smoke test against production opened
+  `wss://ntnucampus.duckdns.org/ws` and entered Play Mode with no page or console
+  errors. After the Firebase switch, production entered Play Mode with no
+  console errors, no WebSocket attempts, and successful Firestore reads/writes.
 - Backup run `46486266547` succeeded against the renamed `ntnu-campus-api`
   container and uploaded to OCI Object Storage.
 
@@ -140,7 +145,7 @@ Both the instance and the data volume have `prevent_destroy`.
    replacement, which `prevent_destroy` correctly blocks (failed run `46279389798`).
 
 2. **Google sign-in failed.** `ntnucampus.duckdns.org` was missing from the Firebase authorized
-   domains list. Moot now that Firebase is gone, but it explains the original symptom.
+   domains list. The custom backend no longer uses Firebase, but the vendored legacy game does.
 
 3. **Runtime image missing server code.** The Dockerfile copied `server.ts` but not `server/`.
    Fixed in `c3e3559`.
@@ -230,6 +235,8 @@ Verified in headless Chromium against a fresh local server:
 | Split stack backup | run `46486266547` green; uploaded to OCI Object Storage |
 | Game-only deploy | run `46486679208` green; only `ntnu-campus-game` replaced |
 | Config-selected custom deploy | runs `46487924432`, `46488833909` green; `backend: custom` built and deployed both images |
+| Firebase mode deploy | run `46511877078` green; vendored legacy Firebase game built and deployed |
+| Firebase production browser | Play Mode entered, Firestore 200 reads/writes, no `/ws` socket, no console errors |
 | Production HTTPS smoke test | title page loads, Play Mode opens `wss://.../ws`, no console errors |
 | Browser UI end-to-end | verified locally |
 | Real Google/Apple provider round trip | not tested — no credentials configured |

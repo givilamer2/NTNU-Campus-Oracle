@@ -94,11 +94,11 @@ Runs on `node:sqlite` in dev and `bun:sqlite` in the production image.
 
 Agents repeatedly get these wrong because old docs and file names are misleading:
 
-- **Firebase is gone from the current game.** No Firestore, no RTDB, no Firebase
-  Auth. The `firebase` package is uninstalled. `src/firebase.ts` is a 20-line
-  compatibility shim that only exports `ADMIN_EMAIL` / `isAdminUser`. A future
-  AI Studio game may use Firebase inside the separate game image; that must not
-  add Firebase to the API image.
+- **Firebase is gone from the current custom game.** No Firestore, no RTDB, no
+  Firebase Auth. `src/firebase.ts` is a 20-line compatibility shim. A vendored
+  legacy Firebase game lives in `firebase-game/` and is selected through
+  `config/game-backend.json`; it has its own `firebase` dependency. Never add
+  Firebase to the API image.
 - **Nakama is NOT deployed and is not required.** The native
   `server/player-relay.ts` implements authoritative movement validation,
   corrections, area-of-interest snapshots, and kick/ban handling. The Nakama
@@ -123,8 +123,9 @@ also supported. Read-only Always Free audit:
 gh workflow run deploy.yml --ref main -f audit_only=true
 ```
 
-The workflow builds the ARM64 API image and either the current game image or a
-configured prebuilt Firebase image, pushes the applicable image(s) to GHCR,
+The workflow builds the ARM64 API image and the selected game image (current
+custom, vendored legacy Firebase, or a configured prebuilt Firebase image),
+pushes the applicable image(s) to GHCR,
 applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
 A failed health check rolls the pair back automatically. `Dockerfile.api`
 contains no game bundle; `Dockerfile.game` contains no server code or database.
