@@ -235,6 +235,7 @@ curl -s https://ntnucampus.duckdns.org/api/health
 | Trusting `DEPLOYMENT.md` history | It described Firebase long after the migration; keep docs current |
 | Running `bun test` | Use `bun run test` (tsx test harness) |
 | Editing server code while `bun run dev` is running | `tsx server.ts` does not watch; restart the dev server |
+| Auto-requesting pointer lock on Play Mode start | It routes every click to the canvas and makes HUD buttons, including Sign In, unreachable. Lock on the first canvas click instead. |
 
 ---
 

@@ -128,6 +128,10 @@ Both the instance and the data volume have `prevent_destroy`.
   Firestore reads/writes with 200 responses; `/ws` returns 404 and is not
   proxied. Google sign-in is enabled in the old Firebase project; email/password
   sign-in is disabled there.
+- Run `46516276115` fixed the HUD/auth issue: Play Mode no longer auto-requests
+  pointer lock, so the Sign In button is clickable. Production test opened the
+  auth modal and the Google popup reached `accounts.google.com`. Full OAuth
+  completion was not tested because no Google account was used.
 - Custom-mode browser smoke test against production opened
   `wss://ntnucampus.duckdns.org/ws` and entered Play Mode with no page or console
   errors. After the Firebase switch, production entered Play Mode with no
@@ -237,6 +241,7 @@ Verified in headless Chromium against a fresh local server:
 | Config-selected custom deploy | runs `46487924432`, `46488833909` green; `backend: custom` built and deployed both images |
 | Firebase mode deploy | run `46511877078` green; vendored legacy Firebase game built and deployed |
 | Firebase production browser | Play Mode entered, Firestore 200 reads/writes, no `/ws` socket, no console errors |
+| Auth HUD / Google popup | run `46516276115` green; pointer unlocked on entry, Sign In modal opened, Google popup reached accounts.google.com |
 | Production HTTPS smoke test | title page loads, Play Mode opens `wss://.../ws`, no console errors |
 | Browser UI end-to-end | verified locally |
 | Real Google/Apple provider round trip | not tested — no credentials configured |

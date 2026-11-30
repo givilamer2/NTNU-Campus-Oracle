@@ -30,6 +30,8 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Vendored legacy Firebase game + `Dockerfile.game.firebase`
 - [x] Firebase mode verified live in production: run `46511877078`; Firestore
       reads/writes succeed, `/ws` is not proxied
+- [x] Pointer lock no longer auto-starts in Play Mode, so the HUD Sign In button
+      is clickable; Google popup verified to reach accounts.google.com
 - [x] Backup verified against the renamed API container: run `46486266547`
 - [x] Public HTTPS unblocked (VM iptables was rejecting 80/443)
 - [x] Always Free audit job — within limits (2/4 OCPU, 50/200 GB storage)
