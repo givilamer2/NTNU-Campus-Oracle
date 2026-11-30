@@ -9,8 +9,9 @@ Everything an agent needs before touching this repository. Read this first, then
 
 These come from the repository owner and are not negotiable.
 
-1. **Never modify `main`.** All work happens on `deploy`. `main` is a frozen
-   reference point.
+1. **`deploy` is the only branch and the repository default.** Work on
+   `deploy`; do not create a `main` branch unless the owner explicitly asks for
+   a branch migration.
 2. **Never ask for secrets in chat.** No API keys, tokens, private keys, or
    passwords pasted into a conversation. Configure them through the GitHub
    Actions secrets UI or the provider's own console.
@@ -32,8 +33,9 @@ These come from the repository owner and are not negotiable.
 A 3D isometric campus-life game for NTNU Ålesund, built with React + Three.js,
 deployed to a single Oracle Cloud Always Free ARM VM.
 
+- **Repository:** `givilamer2/NTU-Campus-Oracle`
 - **Live:** https://ntnucampus.duckdns.org
-- **Branch:** `deploy`
+- **Branch:** `deploy` (default branch)
 - **VM:** OCI `VM.Standard.A1.Flex`, 2 OCPU / 12 GB, `158.101.204.31`,
   eu-amsterdam-1
 
@@ -115,10 +117,10 @@ Backups:
 gh workflow run deploy.yml --ref deploy -f backup_only=true
 ```
 
-The `backup` job creates a SQLite snapshot, copies it off the VM, and uploads
-it to OCI Object Storage. GitHub only accepts dispatches for workflows that
-exist on the default branch; since `main` is frozen, the job lives in
-`deploy.yml`. The server's own daily local snapshots remain active.
+The `backup` job also runs on the daily schedule (02:17 UTC), creates a SQLite
+snapshot, copies it off the VM, and uploads it to OCI Object Storage. The
+repository default branch is `deploy`, so GitHub schedules this workflow from
+the correct branch. The server's own daily local snapshots remain active too.
 
 ### Data safety
 

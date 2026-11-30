@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - deploy
+  schedule:
+    - cron: '17 2 * * *'
   workflow_dispatch:
     inputs:
       audit_only:
@@ -57,7 +59,7 @@ jobs:
 
 
   backup:
-    if: ${{ inputs.backup_only && !inputs.audit_only }}
+    if: ${{ (inputs.backup_only || github.event_name == 'schedule') && !inputs.audit_only }}
     runs-on: ubuntu-latest
     env:
       OCI_tenancy_ocid: ${{ vars.OCI_TENANCY_OCID }}
@@ -148,7 +150,7 @@ jobs:
           echo "Uploaded backup to oci://$bucket/$object"
 
   deploy:
-    if: ${{ !inputs.audit_only && !inputs.backup_only }}
+    if: ${{ !inputs.audit_only && !inputs.backup_only && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     env:
       TF_IN_AUTOMATION: "true"

@@ -3,10 +3,25 @@
 Living record of what has been built, what is running, and what is left.
 Update this file instead of keeping a separate handover document.
 
-- **Repository:** `givilamer2/NTNU-Campus`
-- **Active branch:** `deploy` (`main` is untouched and must stay that way)
+- **Repository:** `givilamer2/NTNU-Campus-Oracle`
+- **Active branch:** `deploy` (the repository default; there is no `main`)
 - **Live site:** https://ntnucampus.duckdns.org
 - **Last updated:** 2026-11-30
+- **Migrated from:** `givilamer2/NTNU-Campus` (original left intact as a rollback/reference)
+
+### Migration status
+
+- Full `deploy` history and all workflows were pushed to this repository.
+- Repository variables were copied.
+- `SSH_HOST_KEY_FINGERPRINT` was derived from the live VM and set.
+- The following repository secrets must be added manually before CI/CD can
+  deploy or back up. GitHub never exposes existing secret values, so they
+  cannot be copied by git or the API:
+  - `DEPLOY_SSH_PRIVATE_KEY`
+  - `OCI_PRIVATE_KEY`
+  - `DUCKDNS_TOKEN`
+- The original repository remains deployable until those secrets are added and
+  a green deploy is confirmed here.
 
 ---
 
@@ -63,12 +78,11 @@ Both the instance and the data volume have `prevent_destroy`.
 - Push-triggered deploys are working again (verified by runs `46322938342`,
   `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
 - Read-only Always Free audit: `gh workflow run deploy.yml --ref deploy -f audit_only=true`.
-- The deploy workflow's `backup` job creates a consistent SQLite backup inside
-  the container, copies it off the VM, and uploads it to OCI Object Storage. Run
-  it with `gh workflow run deploy.yml --ref deploy -f backup_only=true`.
-  GitHub only accepts dispatches for workflows that exist on the default branch,
-  so the backup lives in `deploy.yml` rather than a separate scheduled file;
-  the VM's own daily snapshots remain active through `server/backups.ts`.
+- The deploy workflow's `backup` job runs daily at 02:17 UTC and on demand. It
+  creates a consistent SQLite backup inside the container, copies it off the
+  VM, and uploads it to OCI Object Storage. Run it explicitly with
+  `gh workflow run deploy.yml --ref deploy -f backup_only=true`.
+- The VM's own daily local snapshots remain active through `server/backups.ts`.
 
 ### Blockers found and fixed
 
@@ -210,7 +224,7 @@ gh workflow run deploy.yml --ref deploy -f backup_only=true
 
 ## Conventions
 
-- Commit and push to `deploy`; never touch `main`.
+- Commit and push to `deploy`; it is the repository default.
 - Deploy with `gh workflow run deploy.yml --ref deploy` (push deploys also work).
 - Never put firewall or volume setup in `cloud-init.yaml.tftpl` (forces instance replacement).
 - Never ask for secrets in chat; configure them through GitHub or provider UI.

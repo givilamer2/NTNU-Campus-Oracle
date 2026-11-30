@@ -34,7 +34,7 @@ Cloudflare provides DNS hosting for domains you already own; it does not provide
 
 ### 4. Add GitHub Actions settings
 
-In the repository's [Settings → Secrets and variables → Actions](https://github.com/givilamer2/NTNU-Campus/settings/secrets/actions), add these **repository variables**:
+In the repository's [Settings → Secrets and variables → Actions](https://github.com/givilamer2/NTNU-Campus-Oracle/settings/secrets/actions), add these **repository variables**:
 
 | Variable | Value |
 | --- | --- |
@@ -62,7 +62,7 @@ Add these **repository secrets**:
   `SMTP_PASS`, plus `MAIL_FROM` (optional): verification and password-reset email.
 - `SSH_HOST_KEY_FINGERPRINT`: add this after the first run creates the VM.
 
-The deployment workflow is configured for the requested `ntnucampus` label. The repository is private, so the image is pushed to GHCR privately too. The workflow uses its short-lived `GITHUB_TOKEN` to publish and pull the image; after the first image is published, make sure the package grants this repository's Actions workflow access if prompted.
+The deployment workflow is configured for the requested `ntnucampus` label. The repository is private, so the image is pushed to GHCR privately too. This repository was migrated from `givilamer2/NTNU-Campus`; GitHub does not copy Actions secrets, so the three deployment secrets must be added here before the first successful run. The workflow uses its short-lived `GITHUB_TOKEN` to publish and pull the image; after the first image is published, make sure the package grants this repository's Actions workflow access if prompted.
 
 Set `DUCKDNS_TOKEN` before the first run. After Terraform creates the VM, the workflow reports its ED25519 host-key fingerprint and stops rather than connecting if `SSH_HOST_KEY_FINGERPRINT` is unset or does not match. Verify the fingerprint, save it as that repository secret, then rerun the workflow. From a trusted machine, you can inspect the host key with:
 
@@ -80,12 +80,10 @@ Two layers protect the SQLite database:
 1. The server writes a consistent `VACUUM INTO` snapshot to
    `/var/lib/ntnu-campus/db/backups/` every 24 hours and keeps 7 days by default
    (`BACKUP_INTERVAL_HOURS`, `BACKUP_RETENTION_DAYS`).
-2. The `backup` job in `.github/workflows/deploy.yml` runs on demand, copies a
-   snapshot off the VM with SSH/SCP, and uploads it to OCI Object Storage. It
-   uses `OCI_BACKUP_BUCKET` when set, otherwise the existing `OCI_STATE_BUCKET`,
-   under the `ntnu-campus-backups/` prefix. GitHub only accepts dispatches for
-   workflows that exist on the default branch, which is intentionally frozen
-   here, so the job lives in `deploy.yml`.
+2. The `backup` job in `.github/workflows/deploy.yml` runs daily at 02:17 UTC
+   and on demand, copies a snapshot off the VM with SSH/SCP, and uploads it to
+   OCI Object Storage. It uses `OCI_BACKUP_BUCKET` when set, otherwise the
+   existing `OCI_STATE_BUCKET`, under the `ntnu-campus-backups/` prefix.
 
 ```bash
 gh workflow run deploy.yml --ref deploy -f backup_only=true

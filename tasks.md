@@ -19,7 +19,7 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Persistent 50 GB data volume, verified to survive redeploys
 - [x] Automatic rollback to the previous image on failed health check
 - [x] Push-triggered deploys verified working (runs 46322938342 and earlier)
-- [x] On-demand off-site SQLite backup job (`deploy.yml -f backup_only=true`) — verified upload to OCI Object Storage
+- [x] Scheduled + on-demand off-site SQLite backup job (`deploy.yml`) — verified upload to OCI Object Storage
 
 ### Backend
 
