@@ -26,7 +26,7 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Split deployment verified in production: run `46485448113`
 - [x] Game-only deploy workflow for replacing only the frontend image — run `46486679208`
 - [x] Single config switch for custom vs Firebase game: `config/game-backend.json`
-      (custom path verified in run `46487924432`; Firebase branch awaits an image)
+      (custom path verified in runs `46487924432` and `46488833909`; Firebase branch awaits an image)
 - [x] Backup verified against the renamed API container: run `46486266547`
 - [x] Public HTTPS unblocked (VM iptables was rejecting 80/443)
 - [x] Always Free audit job — within limits (2/4 OCPU, 50/200 GB storage)

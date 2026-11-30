@@ -115,10 +115,10 @@ Both the instance and the data volume have `prevent_destroy`.
 - `config/game-backend.json` is the single backend switch. `custom` builds the
   current game against `/api`; `firebase` deploys a prebuilt AI Studio/Firebase
   game image. The API stays deployed either way, so switching back is safe.
-- Production run `46487924432` verified the `custom` config path: the API and
-  current game image were built and deployed, and public health stayed green.
-  The `firebase` branch is wired but not exercised because no Firebase game
-  image exists yet.
+- Production runs `46487924432` and `46488833909` verified the `custom` config
+  path: the API and current game image were built and deployed, and public
+  health stayed green. The `firebase` branch is wired but not exercised because
+  no Firebase game image exists yet.
 - Browser smoke test against production opened `wss://ntnucampus.duckdns.org/ws`
   and entered Play Mode with no page or console errors.
 - Backup run `46486266547` succeeded against the renamed `ntnu-campus-api`
@@ -223,7 +223,7 @@ Verified in headless Chromium against a fresh local server:
 | Split API/game deploy (`1466fba`) | run `46485448113` green; API/Express on 3001, game/nginx on 3000 |
 | Split stack backup | run `46486266547` green; uploaded to OCI Object Storage |
 | Game-only deploy | run `46486679208` green; only `ntnu-campus-game` replaced |
-| Config-selected custom deploy | run `46487924432` green; `backend: custom` built and deployed both images |
+| Config-selected custom deploy | runs `46487924432`, `46488833909` green; `backend: custom` built and deployed both images |
 | Production HTTPS smoke test | title page loads, Play Mode opens `wss://.../ws`, no console errors |
 | Browser UI end-to-end | verified locally |
 | Real Google/Apple provider round trip | not tested — no credentials configured |
