@@ -87,9 +87,11 @@ Runs on `node:sqlite` in dev and `bun:sqlite` in the production image.
 
 Agents repeatedly get these wrong because old docs and file names are misleading:
 
-- **Firebase is gone.** No Firestore, no RTDB, no Firebase Auth. The `firebase`
-  package is uninstalled. `src/firebase.ts` is a 20-line compatibility shim that
-  only exports `ADMIN_EMAIL` / `isAdminUser`.
+- **Firebase is gone from the current game.** No Firestore, no RTDB, no Firebase
+  Auth. The `firebase` package is uninstalled. `src/firebase.ts` is a 20-line
+  compatibility shim that only exports `ADMIN_EMAIL` / `isAdminUser`. A future
+  AI Studio game may use Firebase inside the separate game image; that must not
+  add Firebase to the API image.
 - **Nakama is NOT deployed and is not required.** The native
   `server/player-relay.ts` implements authoritative movement validation,
   corrections, area-of-interest snapshots, and kick/ban handling. The Nakama

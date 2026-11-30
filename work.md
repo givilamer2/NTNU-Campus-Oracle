@@ -48,9 +48,11 @@ bundle; `Dockerfile.game` has no server code or database. Caddy is the only
 public listener, so the browser still uses one origin and the existing
 same-origin `/api` and `/ws` client code keeps working.
 
-**Firebase is fully removed.** No Firestore, no RTDB, no Firebase Auth, no Google
-identity dependency. The `firebase` package is uninstalled and all rules/config
-files are deleted.
+**Firebase is fully removed from the current game.** No Firestore, no RTDB, no
+Firebase Auth, no Google identity dependency. The `firebase` package is
+uninstalled and all rules/config files are deleted. The separate game image is
+the intended place for a future AI Studio/Firebase frontend; the API image must
+stay Firebase-free.
 
 **The native relay is the realtime backend.** `server/player-relay.ts` validates
 movement speed, sends corrections, publishes 10 Hz area-of-interest snapshots,
