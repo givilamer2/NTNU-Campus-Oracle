@@ -427,6 +427,7 @@ jobs:
           SMTP_SECURE: ${{ secrets.SMTP_SECURE }}
           MAIL_FROM: ${{ secrets.MAIL_FROM }}
           ADMIN_EMAILS: ${{ vars.ADMIN_EMAILS }}
+          MONITOR_EMAIL: givilamer2@gmail.com
           MONITOR_PASSWORD: ${{ secrets.MONITOR_PASSWORD }}
           VM_HOST: ${{ steps.infrastructure.outputs.public_ip }}
           API_IMAGE: ${{ steps.images.outputs.api_ref }}
@@ -521,7 +522,7 @@ jobs:
           } | ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee -a /etc/ntnu-campus.env >/dev/null"
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
             "sudo -n chown root:ubuntu /etc/ntnu-campus.env && sudo -n chmod 0640 /etc/ntnu-campus.env"
-          printf 'MONITOR_PASSWORD=%s\n' "$MONITOR_PASSWORD" |
+          printf 'MONITOR_EMAIL=%s\nMONITOR_PASSWORD=%s\n' "$MONITOR_EMAIL" "$MONITOR_PASSWORD" |
             ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" "sudo -n /usr/bin/tee /etc/ntnu-campus-monitor.env >/dev/null"
           ssh "${ssh_options[@]}" "ubuntu@$VM_HOST" \
             "sudo -n chown root:root /etc/ntnu-campus-monitor.env && sudo -n chmod 0600 /etc/ntnu-campus-monitor.env"
@@ -538,6 +539,7 @@ jobs:
         env:
           DOMAIN: ntnucampus.duckdns.org
           PUBLIC_IP: ${{ steps.infrastructure.outputs.public_ip }}
+          MONITOR_EMAIL: givilamer2@gmail.com
           MONITOR_PASSWORD: ${{ secrets.MONITOR_PASSWORD }}
         run: |
           set -euo pipefail
@@ -554,13 +556,18 @@ jobs:
               health="$(curl --fail --silent --connect-timeout 5 --max-time 12 \
                 "https://$DOMAIN/api/health" 2>/dev/null || true)"
               monitor_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
-                --connect-timeout 5 --max-time 12 -u "admin:$MONITOR_PASSWORD" \
-                "https://$DOMAIN:9443/" 2>/dev/null || true)"
-              monitor_anon_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
                 --connect-timeout 5 --max-time 12 "https://$DOMAIN:9443/" 2>/dev/null || true)"
+              monitor_first_run="$(curl --silent --connect-timeout 5 --max-time 12 \
+                "https://$DOMAIN:9443/api/beszel/first-run" 2>/dev/null || true)"
+              monitor_login_body="$(printf '{"identity":"%s","password":"%s"}' "$MONITOR_EMAIL" "$MONITOR_PASSWORD")"
+              monitor_login_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+                --connect-timeout 5 --max-time 12 -X POST \
+                -H 'Content-Type: application/json' --data "$monitor_login_body" \
+                "https://$DOMAIN:9443/api/collections/users/auth-with-password" 2>/dev/null || true)"
               if [ -n "$health" ] && jq -e '.ok == true' >/dev/null <<< "$health" \
                 && [ "$monitor_status" = "200" ] \
-                && [ "$monitor_anon_status" = "401" ] \
+                && jq -e '.firstRun == false' >/dev/null <<< "$monitor_first_run" \
+                && [ "$monitor_login_status" = "200" ] \
                 && curl --fail --silent --connect-timeout 5 --max-time 12 \
                   "https://$DOMAIN/" >/dev/null 2>&1; then
                 printf '%s\n' "$health"

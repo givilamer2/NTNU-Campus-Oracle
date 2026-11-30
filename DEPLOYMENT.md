@@ -6,8 +6,8 @@ After the one-time setup below, every push to `main` type-checks and builds the 
 
 - One Ubuntu 24.04 ARM VM (`VM.Standard.A1.Flex`, 2 OCPUs, 12 GB RAM, 50 GB boot volume).
 - A VCN, public subnet, internet gateway, and ingress rules for SSH, HTTP, and HTTPS.
-- Docker Engine, Caddy HTTPS reverse proxy, an API container, a separate static game container, and a lightweight Glances monitor container.
-- Caddy routes `/api/*` to the API, `/ws*` to the API in custom mode, and everything else to the game container. It also exposes the monitor at `https://<domain>:9443/` behind basic auth.
+- Docker Engine, Caddy HTTPS reverse proxy, an API container, a separate static game container, and a lightweight Beszel monitor hub/agent.
+- Caddy routes `/api/*` to the API, `/ws*` to the API in custom mode, and everything else to the game container. It also exposes Beszel at `https://<domain>:9443/` with Beszel’s built-in login.
 - Immutable API and game image tags based on the commit SHA, with rollback to the previous pair if the health check fails.
 - A replaceable API container backed by a dedicated 50 GB data volume. Shared game state lives in SQLite on that volume (`/var/lib/ntnu-campus/db/campus.sqlite`), so it survives container replacement and redeploys.
 
@@ -152,7 +152,7 @@ docker logs -f ntnu-campus-api
 docker logs -f ntnu-campus-game
 curl -fsS http://127.0.0.1:3001/api/health
 curl -fsS http://127.0.0.1:3000/healthz
-curl -fsS http://127.0.0.1:61208/healthz
+curl -fsS http://127.0.0.1:8090/api/beszel/first-run
 docker logs -f ntnu-campus-monitor
 sudo journalctl -u caddy -f
 ```
@@ -179,26 +179,32 @@ The API image has no game bundle and runs with `SERVE_GAME=0`; the game image ha
 
 ### VM resource monitor
 
-The deploy starts a single lightweight `nicolargo/glances:4.5.9` container:
+The deploy runs a lightweight **Beszel** hub and agent:
 
-- Internal listener: `127.0.0.1:61208` (not publicly exposed)
-- Public listener: `https://<domain>:9443/` through Caddy
-- Basic auth: username `admin`, password from the `MONITOR_PASSWORD` secret
-- Host CPU/memory/process/network view via host PID/network namespaces
-- Read-only Docker socket for container statistics
-- The data volume is mounted read-only at `/mnt/data`
-- No persistent monitor database or volume
+- Hub UI and history: `https://<domain>:9443/`
+- Internal hub listener: `127.0.0.1:8090`
+- Agent uses a shared Unix socket and a universal registration token
+- Built-in email/password login, managed by Beszel
+- Host CPU, memory, disk, network, load, and Docker container stats
+- Persistent hub SQLite and agent data under `/var/lib/ntnu-campus/beszel*`
+- No public Prometheus/Grafana/Loki stack, and no Glances
 
 The admin panel in both game builds has a **VM Monitor** button that opens
 `https://<current-hostname>:9443/`. It is only rendered inside the admin panel.
-The browser will ask for the basic-auth credentials.
 
-The owner credentials are stored locally at `.monitor-credentials`, which is
-git-ignored. Do not commit it. To rotate the password, update the
-`MONITOR_PASSWORD` GitHub secret, update the local file, and redeploy.
+Beszel’s first user is created from:
+
+- `MONITOR_EMAIL`: `givilamer2@gmail.com`
+- `MONITOR_PASSWORD`: the repository secret
+
+The same credentials are stored locally in the git-ignored
+`.monitor-credentials` file. Keep `MONITOR_PASSWORD` stable after the first
+deploy: Beszel stores the password hash in its SQLite database, so changing the
+GitHub secret alone will not change the existing Beszel login.
 
 Port `9443` is added to the OCI security list and the VM iptables rule in the
-deploy workflow. If it is blocked, check both layers.
+deploy workflow. If it is blocked, check both layers. Port `8090` is loopback
+only.
 
 ### Switching between the custom backend and Firebase
 

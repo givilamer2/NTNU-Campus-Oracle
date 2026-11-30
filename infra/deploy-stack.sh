@@ -33,7 +33,10 @@ CADDY_BACKUP=/etc/caddy/Caddyfile.ntnu-previous
 API_PORT=3001
 GAME_PORT=3000
 MONITOR_PORT=9443
-GLANCES_PORT=61208
+BESZEL_PORT=8090
+BESZEL_DIR="$DATA_MOUNT/beszel"
+BESZEL_SOCKET_DIR="$DATA_MOUNT/beszel_socket"
+BESZEL_AGENT_DIR="$DATA_MOUNT/beszel_agent"
 MONITOR_ENV_FILE=/etc/ntnu-campus-monitor.env
 
 find_data_device() {
@@ -69,9 +72,10 @@ sudo -n mkdir -p "$DATA_MOUNT/db"
 sudo -n chown -R 1000:1000 "$DATA_MOUNT/db"
 echo "Database directory: $(df -h "$DATA_MOUNT/db" | tail -n 1)"
 
+MONITOR_EMAIL="$(sudo -n sed -n 's/^MONITOR_EMAIL=//p' "$MONITOR_ENV_FILE" 2>/dev/null | head -n 1 || true)"
 MONITOR_PASSWORD="$(sudo -n sed -n 's/^MONITOR_PASSWORD=//p' "$MONITOR_ENV_FILE" 2>/dev/null | head -n 1 || true)"
-if [ -z "$MONITOR_PASSWORD" ]; then
-  echo "Missing $MONITOR_ENV_FILE with MONITOR_PASSWORD." >&2
+if [ -z "$MONITOR_EMAIL" ] || [ -z "$MONITOR_PASSWORD" ]; then
+  echo "Missing MONITOR_EMAIL or MONITOR_PASSWORD in $MONITOR_ENV_FILE." >&2
   exit 1
 fi
 
@@ -105,17 +109,73 @@ run_game() {
 }
 
 run_monitor() {
-  docker rm -f ntnu-campus-monitor >/dev/null 2>&1 || true
+  local login_json login_body auth_token info_json beszel_key token_json beszel_token
+  docker rm -f ntnu-campus-monitor ntnu-campus-monitor-agent >/dev/null 2>&1 || true
+  sudo -n mkdir -p "$BESZEL_DIR" "$BESZEL_SOCKET_DIR" "$BESZEL_AGENT_DIR"
+  sudo -n chown -R 1000:1000 "$BESZEL_DIR" "$BESZEL_SOCKET_DIR" "$BESZEL_AGENT_DIR"
+
   docker run -d \
     --name ntnu-campus-monitor \
     --restart unless-stopped \
+    --publish "127.0.0.1:${BESZEL_PORT}:8090" \
+    --env APP_URL="https://${domain}:${MONITOR_PORT}" \
+    --env USER_EMAIL="$MONITOR_EMAIL" \
+    --env USER_PASSWORD="$MONITOR_PASSWORD" \
+    --env CHECK_UPDATES=false \
+    --volume "$BESZEL_DIR:/beszel_data" \
+    --volume "$BESZEL_SOCKET_DIR:/beszel_socket" \
+    henrygd/beszel:0.21.2 || return 1
+
+  for _attempt in $(seq 1 30); do
+    if curl --fail --silent --max-time 5 "http://127.0.0.1:${BESZEL_PORT}/api/beszel/first-run" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
+
+  login_body="$(printf '{"identity":"%s","password":"%s"}' "$MONITOR_EMAIL" "$MONITOR_PASSWORD")"
+  login_json="$(curl --fail --silent --show-error --max-time 10 -X POST \
+    "http://127.0.0.1:${BESZEL_PORT}/api/collections/users/auth-with-password" \
+    -H 'Content-Type: application/json' --data "$login_body" 2>/dev/null)" || return 1
+  auth_token="$(printf '%s' "$login_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null)" || return 1
+  info_json="$(curl --fail --silent --show-error --max-time 10 \
+    "http://127.0.0.1:${BESZEL_PORT}/api/beszel/info" \
+    -H "Authorization: $auth_token" 2>/dev/null)" || return 1
+  beszel_key="$(printf '%s' "$info_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])' 2>/dev/null)" || return 1
+  token_json="$(curl --fail --silent --show-error --max-time 10 -X POST \
+    "http://127.0.0.1:${BESZEL_PORT}/api/beszel/universal-token" \
+    -H "Authorization: $auth_token" -H 'Content-Type: application/json' \
+    --data '{"enable":1,"permanent":1}' 2>/dev/null)" || return 1
+  beszel_token="$(printf '%s' "$token_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null)" || return 1
+  test -n "$beszel_key" && test -n "$beszel_token" || return 1
+
+  docker run -d \
+    --name ntnu-campus-monitor-agent \
+    --restart unless-stopped \
     --network host \
-    --pid host \
-    --env GLANCES_OPT="-w -B 127.0.0.1" \
+    --volume "$BESZEL_AGENT_DIR:/var/lib/beszel-agent" \
+    --volume "$BESZEL_SOCKET_DIR:/beszel_socket" \
     --volume /var/run/docker.sock:/var/run/docker.sock:ro \
-    --volume "$DATA_MOUNT:/mnt/data:ro" \
-    --volume /etc/os-release:/etc/os-release:ro \
-    nicolargo/glances:4.5.9
+    --env LISTEN=/beszel_socket/beszel.sock \
+    --env HUB_URL="http://127.0.0.1:${BESZEL_PORT}" \
+    --env TOKEN="$beszel_token" \
+    --env KEY="$beszel_key" \
+    henrygd/beszel-agent:0.21.2 || return 1
+
+  local systems_json systems_count="0"
+  for _attempt in $(seq 1 30); do
+    systems_json="$(curl --fail --silent --show-error --max-time 10 \
+      "http://127.0.0.1:${BESZEL_PORT}/api/collections/systems/records?perPage=1" \
+      -H "Authorization: $auth_token" 2>/dev/null)" || systems_json=""
+    systems_count="$(printf '%s' "$systems_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("totalItems", 0))' 2>/dev/null || echo 0)"
+    [ "$systems_count" -gt 0 ] && break
+    sleep 2
+  done
+  if [ "$systems_count" -le 0 ]; then
+    docker logs --tail 50 ntnu-campus-monitor-agent >&2 || true
+    echo "Beszel agent did not register a system." >&2
+    return 1
+  fi
 }
 
 run_legacy() {
@@ -140,13 +200,12 @@ start_stack() {
 }
 
 write_caddyfile() {
-  local config ws_route="" monitor_hash monitor_block
+  local config ws_route=""
   if [ "$game_backend" = "custom" ]; then
     ws_route="    handle /ws* {
         reverse_proxy 127.0.0.1:$API_PORT
     }"
   fi
-  monitor_hash="$(printf '%s' "$MONITOR_PASSWORD" | sudo -n caddy hash-password 2>/dev/null)" || return 1
   config="$(cat <<CADDY
 $domain {
     handle /api/* {
@@ -160,10 +219,7 @@ $ws_route
 }
 
 https://$domain:$MONITOR_PORT {
-    basic_auth {
-        admin $monitor_hash
-    }
-    reverse_proxy 127.0.0.1:$GLANCES_PORT
+    reverse_proxy 127.0.0.1:$BESZEL_PORT
 }
 CADDY
 )"
@@ -216,19 +272,21 @@ rollback() {
 docker pull "$api_image"
 docker pull "$game_image"
 
-docker pull nicolargo/glances:4.5.9
+docker pull henrygd/beszel:0.21.2
+docker pull henrygd/beszel-agent:0.21.2
 if ! run_monitor; then
-  echo "WARNING: Glances monitor container did not start." >&2
+  echo "WARNING: Beszel monitor did not start." >&2
 fi
-for _attempt in $(seq 1 20); do
-  if curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${GLANCES_PORT}/healthz" >/dev/null 2>&1; then
+for _attempt in $(seq 1 30); do
+  if curl --fail --silent --max-time 5 "http://127.0.0.1:${BESZEL_PORT}/api/beszel/first-run" >/dev/null 2>&1; then
     break
   fi
   sleep 2
 done
-if ! curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${GLANCES_PORT}/healthz" >/dev/null 2>&1; then
-  echo "WARNING: Glances monitor health check did not pass; app deployment will continue." >&2
+if ! curl --fail --silent --max-time 5 "http://127.0.0.1:${BESZEL_PORT}/api/beszel/first-run" >/dev/null 2>&1; then
+  echo "WARNING: Beszel monitor health check did not pass; app deployment will continue." >&2
 fi
+docker ps --filter name=ntnu-campus-monitor --format '{{.Names}}\t{{.Status}}' || true
 
 if ! start_stack "$api_image" "$game_image"; then
   rollback
@@ -256,7 +314,7 @@ sudo -n rm -f "$CADDY_BACKUP" 2>/dev/null || true
 
 echo "API:  $api_image -> 127.0.0.1:${API_PORT}"
 echo "Game: $game_image -> 127.0.0.1:${GAME_PORT}"
-echo "Monitor: https://${domain}:${MONITOR_PORT} -> 127.0.0.1:${GLANCES_PORT}"
+echo "Monitor: https://${domain}:${MONITOR_PORT} -> 127.0.0.1:${BESZEL_PORT}"
 if [ "$game_backend" = "custom" ]; then
   echo "Caddy: /api/* and /ws* -> API, everything else -> game"
 else

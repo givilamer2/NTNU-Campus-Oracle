@@ -30,8 +30,8 @@ These come from the repository owner and are not negotiable.
    the game in production (`SERVE_GAME=0`). Caddy routes `/api/*` to the API;
    `/ws*` goes to the API only in custom mode, and everything else goes to the
    game. An AI Studio/Firebase frontend must be replaceable without changing or
-   rebuilding the API image. Never expose Glances port 61208 publicly; it is
-   reachable only through Caddy on 9443 with basic auth.
+   rebuilding the API image. Never expose the Beszel hub port 8090 publicly; it
+   is reachable only through Caddy on 9443, using Beszel’s built-in login.
 8. **Backend selection lives in `config/game-backend.json`.** Change that file,
    not game source, to switch `custom` vs `firebase`. Do not hardcode the
    selected backend into either image. In Firebase mode Caddy must not proxy
@@ -69,7 +69,7 @@ Caddy (:443, automatic TLS)
   ├── everything else ──►  game container (:3000, nginx)
   │                           ├── custom: Vite build in src/
   │                           └── firebase: legacy snapshot in firebase-game/
-  └── https://<domain>:9443 ─►  Glances monitor (:61208, basic auth)
+  └── https://<domain>:9443 ─►  Beszel hub (:8090, built-in login) ─► agent
 ```
 
 | Concern | File |
@@ -89,7 +89,7 @@ Caddy (:443, automatic TLS)
 | Local NPC fallback | `server/local-npc.ts` |
 | Client SDK | `src/services/localBackend.ts` |
 | Sync hook | `src/hooks/useCampusFirebaseSync.ts` (name is historical; it is not Firebase) |
-| VM monitor | `nicolargo/glances:4.5.9`, Caddy port 9443, admin-panel button |
+| VM monitor | Beszel `0.21.2` hub + agent, Caddy port 9443, admin-panel button |
 
 Runs on `node:sqlite` in dev and `bun:sqlite` in the production image.
 
@@ -249,7 +249,7 @@ curl -s https://ntnucampus.duckdns.org/api/health
 | Running `bun test` | Use `bun run test` (tsx test harness) |
 | Editing server code while `bun run dev` is running | `tsx server.ts` does not watch; restart the dev server |
 | Auto-requesting pointer lock on Play Mode start | It routes every click to the canvas and makes HUD buttons, including Sign In, unreachable. Lock on the first canvas click instead. |
-| Exposing Glances on 61208 | Keep it on host loopback; public access is Caddy `:9443` with basic auth. |
+| Exposing the Beszel hub on 8090 | Keep it on host loopback; public access is Caddy `:9443` with Beszel login. |
 | Forgetting port 9443 in Terraform or iptables | The monitor will time out even though Caddy is running. |
 
 ---
