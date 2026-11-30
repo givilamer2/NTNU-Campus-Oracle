@@ -91,6 +91,23 @@ ssh-keygen -lf known_hosts -E sha256
 
 Verify the fingerprint belongs to your new instance before saving it.
 
+## SSH access
+
+The `add-ssh-key.yml` workflow appends a public key to the live `ubuntu` user's
+`authorized_keys` using the existing deploy key. It is idempotent and does not
+change Terraform, cloud-init, the instance, or the data volume:
+
+```bash
+gh workflow run add-ssh-key.yml --ref main \
+  -f public_key='ssh-ed25519 AAAA... you@example.com'
+```
+
+The owner key `givilamer2` was added this way (fingerprint
+`SHA256:GfGPmhkjxxi3vCewGZenzKWIqmFvMaz75DmSadJ/6C8`). The live VM now has two
+authorized keys: the deployment key and this owner key. If the instance is ever
+replaced, add the key again or include it in the Terraform `SSH_PUBLIC_KEY`
+value. Do not put SSH private keys in this workflow.
+
 ## Backups
 
 Two layers protect the SQLite database:

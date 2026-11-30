@@ -143,6 +143,16 @@ gh workflow run deploy-game.yml --ref main \
 The game-only workflow leaves the API container, Caddy routes, and data volume
 untouched and restores the previous game if the new one fails its health check.
 
+SSH key management:
+
+```bash
+gh workflow run add-ssh-key.yml --ref main \
+  -f public_key='ssh-ed25519 AAAA... user@example.com'
+```
+
+The workflow uses the deployment key to append idempotently to `ubuntu`'s
+`authorized_keys`. It does not touch Terraform or cloud-init.
+
 Backups:
 
 ```bash

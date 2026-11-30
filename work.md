@@ -96,6 +96,8 @@ Both the instance and the data volume have `prevent_destroy`.
   `gh workflow run deploy.yml --ref main -f backup_only=true`.
 - Replace only the game with a prebuilt image:
   `gh workflow run deploy-game.yml --ref main -f game_image=ghcr.io/OWNER/REPOSITORY:<sha>-game`.
+- Add an owner SSH key:
+  `gh workflow run add-ssh-key.yml --ref main -f public_key='ssh-ed25519 AAAA... user@example.com'`.
 - The VM's own daily local snapshots remain active through `server/backups.ts`.
 
 ### Decoupled API and game
@@ -251,6 +253,7 @@ Verified in headless Chromium against a fresh local server:
 | VM monitor deploy | run `46518355494` green; Glances `:9443` returns 401 anonymous / 200 authenticated |
 | VM monitor metrics | CPU/MEM/disk/network and Docker container stats visible; Glances container ~91 MB |
 | Admin monitor button | `VM Monitor` link built into both admin panels; opens `https://<host>:9443/` |
+| SSH owner key | runs `46521338364`/`46521434392` green; `authorized_keys` has 2 entries and the operation is idempotent (`SHA256:GfGPmhkjxxi3vCewGZenzKWIqmFvMaz75DmSadJ/6C8`) |
 | Auth HUD / Google popup | run `46516276115` green; pointer unlocked on entry, Sign In modal opened, Google popup reached accounts.google.com |
 | Production HTTPS smoke test | title page loads, Play Mode opens `wss://.../ws`, no console errors |
 | Browser UI end-to-end | verified locally |
@@ -283,6 +286,7 @@ bun scripts/import-firebase.mjs --input export.json --db data/campus.sqlite
 gh workflow run deploy.yml --ref main
 gh workflow run deploy.yml --ref main -f backup_only=true
 gh workflow run deploy-game.yml --ref main -f game_image=ghcr.io/OWNER/REPOSITORY:<sha>-game
+gh workflow run add-ssh-key.yml --ref main -f public_key='ssh-ed25519 AAAA... user@example.com'
 ```
 
 ---

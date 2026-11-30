@@ -42,6 +42,8 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] Lightweight Glances VM monitor at `https://<domain>:9443/`, basic-auth protected
 - [x] Admin-panel **VM Monitor** button in both game builds
 - [x] Monitor verified: 401 anonymous, 200 authenticated, host CPU/MEM/disk/containers visible
+- [x] Owner SSH key added to the live VM (`ubuntu` authorized_keys, fingerprint
+      `SHA256:GfGPmhkjxxi3vCewGZenzKWIqmFvMaz75DmSadJ/6C8`)
 
 ### Backend
 
