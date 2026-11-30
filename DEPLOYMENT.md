@@ -1,14 +1,15 @@
 # Oracle Cloud GitOps deployment
 
-After the one-time setup below, every push to `main` type-checks and builds the app, publishes a private ARM64 container image to GHCR, applies Terraform, and rolls out that exact image to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
+After the one-time setup below, every push to `main` type-checks and builds the app, publishes separate private ARM64 API and game images to GHCR, applies Terraform, and rolls them out to the Oracle VM. Terraform provisions the VM and network, cloud-init installs Docker and Caddy, and GitHub Actions performs deployments. Ansible is unnecessary for this single-instance setup.
 
 ## What this provisions
 
 - One Ubuntu 24.04 ARM VM (`VM.Standard.A1.Flex`, 2 OCPUs, 12 GB RAM, 50 GB boot volume).
 - A VCN, public subnet, internet gateway, and ingress rules for SSH, HTTP, and HTTPS.
-- Docker Engine, Caddy HTTPS reverse proxy, and the app container.
-- Immutable container tags based on the commit SHA, with rollback to the previous image if the health check fails.
-- A replaceable app container backed by a dedicated 50 GB data volume. Shared game state lives in SQLite on that volume (`/var/lib/ntnu-campus/db/campus.sqlite`), so it survives container replacement and redeploys.
+- Docker Engine, Caddy HTTPS reverse proxy, an API container, and a separate static game container.
+- Caddy routes `/api/*` and `/ws*` to the API, and everything else to the game container.
+- Immutable API and game image tags based on the commit SHA, with rollback to the previous pair if the health check fails.
+- A replaceable API container backed by a dedicated 50 GB data volume. Shared game state lives in SQLite on that volume (`/var/lib/ntnu-campus/db/campus.sqlite`), so it survives container replacement and redeploys.
 
 The VM uses the 2 OCPU / 12 GB Always Free A1 allocation. Oracle capacity and free-tier eligibility vary by region and account; confirm the selected resources in the OCI console before applying. Always Free resources can be reclaimed if Oracle deems an instance idle.
 
@@ -121,23 +122,57 @@ browser; links are logged server-side instead.
 
 ## Deploy and operate
 
-Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes a `linux/arm64` image tagged with the commit SHA, applies Terraform, pulls the image on the VM, replaces the running container, and checks `/api/health`. On health-check failure it restores the prior image when available.
+Push a change to `main`, or run **Deploy to Oracle Cloud** from the Actions tab. The workflow type-checks and builds, publishes two `linux/arm64` images tagged with the commit SHA (`-api` and `-game`), applies Terraform, pulls both images on the VM, replaces both containers, writes the Caddy route split, and checks the API, game health endpoint, and public HTTPS. On health-check failure it restores the prior API/game pair (or the previous single-container image during the first migration).
 
 Useful VM commands:
 
 ```bash
 docker ps
-docker logs -f ntnu-campus
+docker logs -f ntnu-campus-api
+docker logs -f ntnu-campus-game
+curl -fsS http://127.0.0.1:3001/api/health
+curl -fsS http://127.0.0.1:3000/healthz
 sudo journalctl -u caddy -f
 ```
 
-The game container is bound only to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Deployments replace the container, so don't store durable application data inside it — the SQLite database lives on the mounted data volume instead. Authentication, storage, and realtime sync are all served by the app itself; there is no external backend dependency. Gemini quotas or charges are separate from Oracle compute.
+The API container is bound to localhost port 3001 and the game container to localhost port 3000; Caddy handles public HTTPS and WebSocket proxying on ports 80/443. Only the API mounts the database volume, so don't store durable application data in the game container — the SQLite database lives on the mounted data volume. Authentication, storage, and realtime sync are all served by the API; the game container is static. Gemini quotas or charges are separate from Oracle compute.
 
 The deployed browser game uses the native `server/player-relay.ts`, not Nakama.
 The local Nakama/PostgreSQL stack in `compose.yaml` remains an optional
 development prototype and is not part of the production deployment.
 
 To run that backend locally, copy `infra/nakama/.env.example` to the repository root as `.env`, replace the example database password, then run `docker compose up --build postgres nakama`. The database and Nakama HTTP/console ports are bound to loopback only. This does not start the browser app or connect it to Nakama.
+
+## API and game are separate images
+
+The runtime is intentionally split:
+
+| Image | Built from | Contains | Public entry |
+| --- | --- | --- | --- |
+| API | `Dockerfile.api` | Bun/Express, auth, SQLite, WebSocket relay, admin, backups | `/api/*` and `/ws*` through Caddy |
+| Game | `Dockerfile.game` | Static Vite build served by nginx | Everything else through Caddy |
+
+The API image has no game bundle and runs with `SERVE_GAME=0`; the game image has no server code or database. The API is on `127.0.0.1:3001`; the game is on `127.0.0.1:3000`. Caddy is the only public listener. `infra/deploy-stack.sh` deploys the pair and owns the Caddy route split; it preserves the data volume and rolls both containers back together if startup or health checks fail.
+
+For a local two-container run with a Caddy proxy:
+
+```bash
+docker compose -f compose.stack.yaml up --build
+# open http://localhost:8080
+```
+
+The separate stack keeps local state in the `campus-data` volume. The older `compose.yaml` remains the optional Nakama prototype, not this app.
+
+### Replacing the game later
+
+The game contract is deliberately small:
+
+- listen on container port `80`;
+- serve the SPA at `/` with history fallback;
+- serve `GET /healthz` as `ok`;
+- leave `/api` and `/ws` to the proxy.
+
+An AI Studio export that uses Firebase can replace the current game without changing the API. Build that export into an nginx image using the same runtime pattern as `Dockerfile.game` and `infra/game/nginx.conf`, publish it under the `-game` tag, and deploy it alongside the current API image. The backend database and auth do not need to be rebuilt or migrated for a game-only swap.
 
 ## Important
 

@@ -26,6 +26,10 @@ These come from the repository owner and are not negotiable.
    working around it.
 6. **Do not claim something works without verifying it.** Run the checks in
    "Verification" below. If you could not verify something, say so explicitly.
+7. **Keep the API and game images separate.** The API container must not serve
+   the game in production (`SERVE_GAME=0`). Caddy routes `/api/*` and `/ws*` to
+   the API and everything else to the game. An AI Studio/Firebase frontend must
+   be replaceable without changing or rebuilding the API image.
 
 ---
 
@@ -48,14 +52,15 @@ deployed to a single Oracle Cloud Always Free ARM VM.
 Browser
   │  HTTPS + WSS
   ▼
-Caddy (:443, automatic TLS)  ──►  Bun + Express container (:3000)
-                                     │
-                                     ├── /api/auth/*    scrypt + session tokens
-                                     ├── /api/docs/*    document CRUD
-                                     ├── /api/admin/*   admin-only
-                                     ├── /ws            doc:change + player relay
-                                     └── SQLite  /var/lib/ntnu-campus/db/campus.sqlite
-                                                 (50 GB OCI block volume)
+Caddy (:443, automatic TLS)
+  ├── /api/*, /ws* ──►  API container (:3001)  ──►  SQLite
+  │                         │                       /var/lib/ntnu-campus/db/campus.sqlite
+  │                         ├── /api/auth/*        scrypt + session tokens
+  │                         ├── /api/docs/*        document CRUD
+  │                         ├── /api/admin/*       admin-only
+  │                         └── /ws                doc:change + player relay
+  └── everything else ──►  game container (:3000, nginx)
+                              └── static Vite build (dist/)
 ```
 
 | Concern | File |
@@ -96,7 +101,7 @@ Agents repeatedly get these wrong because old docs and file names are misleading
   participants and admin collections only reach admins.
 - **`useCampusFirebaseSync.ts` is not Firebase.** The filename is legacy. It
   talks to `localBackend`.
-- **The app container is not stateless.** It mounts a persistent data volume.
+- **The API container is not stateless.** It mounts a persistent data volume. The game container is stateless and replaceable on its own.
 
 ---
 
@@ -109,9 +114,10 @@ also supported. Read-only Always Free audit:
 gh workflow run deploy.yml --ref main -f audit_only=true
 ```
 
-The workflow builds an ARM64 image, pushes to GHCR, applies Terraform, updates
-DuckDNS, deploys over SSH, and verifies public HTTPS. A failed health check rolls
-back to the previous image automatically.
+The workflow builds separate ARM64 API and game images, pushes both to GHCR,
+applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
+A failed health check rolls the pair back automatically. `Dockerfile.api`
+contains no game bundle; `Dockerfile.game` contains no server code or database.
 
 Backups:
 
@@ -126,10 +132,11 @@ the correct branch. The server's own daily local snapshots remain active too.
 
 ### Data safety
 
-`infra/deploy-image.sh` formats the data volume **only** when `blkid` reports no
-filesystem, then mounts it at `/var/lib/ntnu-campus` and passes it to the
-container as `DATA_DIR=/data`. An existing database is never wiped. This was
-verified by creating an account, redeploying, and confirming it still existed.
+`infra/deploy-stack.sh` formats the data volume **only** when `blkid` reports no
+filesystem, then mounts it at `/var/lib/ntnu-campus` and passes it to the API
+container as `DATA_DIR=/data`. The game container never mounts it. An existing
+database is never wiped. This was verified by creating an account, redeploying,
+and confirming it still existed.
 
 ---
 
@@ -142,6 +149,8 @@ bun run lint                              # tsc --noEmit
 bun run test                              # 41 tests
 bun run build                             # vite build
 cd infra/terraform && terraform validate
+# If Docker is available:
+docker compose -f compose.stack.yaml config
 ```
 
 `bun test` alone is not the harness; use the `test` script.
@@ -197,7 +206,9 @@ curl -s https://ntnucampus.duckdns.org/api/health
 |---|---|
 | Editing `cloud-init.yaml.tftpl` | Forces instance replacement; blocked by `prevent_destroy` |
 | `bun install --frozen-lockfile` after changing deps | Fails; regenerate `bun.lock` with `bun install` |
-| Adding a file under `server/` | Must also be copied in the Dockerfile runtime stage |
+| Adding a file under `server/` | Must also be copied in the `Dockerfile.api` runtime stage |
+| Recombining API and game into one image | Breaks the explicit split and the AI Studio replacement path |
+| Changing the game contract | The game image must listen on 80, serve SPA fallback, and answer `/healthz` |
 | Assuming push-to-deploy is broken | Pushes to `main` deploy; manual dispatch is also available |
 | Trusting `DEPLOYMENT.md` history | It described Firebase long after the migration; keep docs current |
 | Running `bun test` | Use `bun run test` (tsx test harness) |
@@ -214,6 +225,8 @@ See [work.md](./work.md) for the full list.
 2. Keep the native relay and its client consumer healthy; re-run the load test
    after significant realtime changes.
 3. Import old Firebase player profiles if the exported data is recovered.
+4. When the AI Studio game is ready, replace only the `-game` image; keep the
+   API image and SQLite data unchanged.
 
 ---
 

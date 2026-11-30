@@ -342,7 +342,7 @@ async function startServer() {
     }
   });
 
-  if (IS_PROD) {
+  if (IS_PROD && process.env.SERVE_GAME === '1') {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (req, res, next) => {
@@ -351,7 +351,7 @@ async function startServer() {
       }
       res.sendFile(path.join(distPath, 'index.html'));
     });
-  } else {
+  } else if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {

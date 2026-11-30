@@ -14,14 +14,11 @@ Update this file instead of keeping a separate handover document.
 
 - The full deployment history and all workflows were moved into `main` in this repository. The old `deploy` branch was removed.
 - Repository variables were copied.
-- `SSH_HOST_KEY_FINGERPRINT` was derived from the live VM and set.
-- The deploy workflow is wired to read deployment credentials from Google
-  Secret Manager via Workload Identity Federation. The GCP resources and the
-  three `GCP_*` repository variables still need to be created; links and a
-  one-command bootstrap are in
-  [docs/GCP_SECRET_MANAGER.md](./docs/GCP_SECRET_MANAGER.md).
-- GitHub still needs `SSH_HOST_KEY_FINGERPRINT`; it has already been derived
-  from the live VM and set in this repository.
+- The deploy workflow reads deployment credentials from Google Secret Manager
+  via Workload Identity Federation. The GCP project, service account, WIF pool,
+  three secrets, and the three `GCP_*` repository variables are created.
+- `SSH_HOST_KEY_FINGERPRINT` is set in this repository.
+- Audit, backup, and full deploy have all run green from this repository.
 - The original repository remains deployable as a rollback reference.
 
 ---
@@ -32,17 +29,24 @@ Update this file instead of keeping a separate handover document.
 Browser
   │  HTTPS + WSS (token in the WS query string)
   ▼
-Caddy (:443, automatic TLS)  ──►  Bun + Express container (:3000)
-                                     │
-                                     ├── /api/auth/*    scrypt, sessions, email tokens,
-                                     │                 Google/Apple OAuth, rate limits
-                                     ├── /api/docs/*    document CRUD + scoped reads
-                                     ├── /api/admin/*   roles, bans, kicks, moves, backups
-                                     ├── /api/npc/*     Gemma 4 or local campus brain
-                                     ├── /ws            scoped doc:change + player relay
-                                     └── SQLite  /var/lib/ntnu-campus/db/campus.sqlite
-                                                 (50 GB OCI block volume)
+Caddy (:443, automatic TLS)
+  ├── /api/*, /ws* ──►  API container (:3001)
+  │                         ├── /api/auth/*    scrypt, sessions, email tokens,
+  │                         │                   Google/Apple OAuth, rate limits
+  │                         ├── /api/docs/*    document CRUD + scoped reads
+  │                         ├── /api/admin/*   roles, bans, kicks, moves, backups
+  │                         ├── /api/npc/*     Gemma 4 or local campus brain
+  │                         ├── /ws            scoped doc:change + player relay
+  │                         └── SQLite  /var/lib/ntnu-campus/db/campus.sqlite
+  │                                           (50 GB OCI block volume)
+  └── everything else ──►  game container (:3000, nginx)
+                              └── static Vite build (dist/)
 ```
+
+The API and game are separate Docker images. `Dockerfile.api` has no game
+bundle; `Dockerfile.game` has no server code or database. Caddy is the only
+public listener, so the browser still uses one origin and the existing
+same-origin `/api` and `/ws` client code keeps working.
 
 **Firebase is fully removed.** No Firestore, no RTDB, no Firebase Auth, no Google
 identity dependency. The `firebase` package is uninstalled and all rules/config
@@ -74,7 +78,7 @@ Both the instance and the data volume have `prevent_destroy`.
 
 ### Deployment pipeline
 
-- GitHub Actions workflow `.github/workflows/deploy.yml` builds an ARM64 image, pushes to GHCR,
+- GitHub Actions workflow `.github/workflows/deploy.yml` builds separate ARM64 API and game images, pushes both to GHCR,
   applies Terraform, updates DuckDNS, deploys over SSH, and verifies public HTTPS.
 - Push-triggered deploys are working again (verified by runs `46322938342`,
   `46322583464`, `46321525034`, `46320611198`). Manual dispatch is no longer required.
@@ -84,6 +88,19 @@ Both the instance and the data volume have `prevent_destroy`.
   VM, and uploads it to OCI Object Storage. Run it explicitly with
   `gh workflow run deploy.yml --ref main -f backup_only=true`.
 - The VM's own daily local snapshots remain active through `server/backups.ts`.
+
+### Decoupled API and game
+
+- `Dockerfile.api` contains the Bun/Express backend only.
+- `Dockerfile.game` builds the Vite app and serves it from nginx only.
+- `infra/deploy-stack.sh` starts `ntnu-campus-api` on `127.0.0.1:3001` and
+  `ntnu-campus-game` on `127.0.0.1:3000`, writes the Caddy route split, and
+  rolls back both containers together if startup or health checks fail.
+- The API mounts the persistent data volume; the game container is stateless.
+- `compose.stack.yaml` runs the same two-container split locally behind Caddy
+  on `http://localhost:8080`.
+- The game contract is port 80, SPA fallback, and `GET /healthz`; an AI Studio
+  build that uses Firebase can replace the game image without changing the API.
 
 ### Blockers found and fixed
 
@@ -204,7 +221,8 @@ Verified in headless Chromium against a fresh local server:
 ### Operations
 
 ```bash
-bun run dev                                # local dev server
+bun run dev                                # local dev server (combined)
+docker compose -f compose.stack.yaml up --build  # separated local stack
 bun run test                               # 41 tests
 bun scripts/load-test.mjs --players 250 --spread   # relay load test
 bun scripts/import-firebase.mjs --input export.json --db data/campus.sqlite
