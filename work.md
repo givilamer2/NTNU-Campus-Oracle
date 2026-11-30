@@ -107,7 +107,9 @@ Both the instance and the data volume have `prevent_destroy`.
   (API) and `127.0.0.1:3000` (game). Public `/api/health` is served by Express,
   `/` by nginx, and `/healthz` returns `ok`.
 - `deploy-game.yml` accepts a prebuilt `-game` image and replaces only the game
-  container, leaving the API and data volume untouched.
+  container, leaving the API and data volume untouched. Production run
+  `46486679208` replaced the game with the current `-game` image and reported
+  `API unchanged`.
 - Browser smoke test against production opened `wss://ntnucampus.duckdns.org/ws`
   and entered Play Mode with no page or console errors.
 - Backup run `46486266547` succeeded against the renamed `ntnu-campus-api`
@@ -211,6 +213,7 @@ Verified in headless Chromium against a fresh local server:
 | New-repo CI/CD | audit, backup, and full deploy all green from `main` |
 | Split API/game deploy (`1466fba`) | run `46485448113` green; API/Express on 3001, game/nginx on 3000 |
 | Split stack backup | run `46486266547` green; uploaded to OCI Object Storage |
+| Game-only deploy | run `46486679208` green; only `ntnu-campus-game` replaced |
 | Production HTTPS smoke test | title page loads, Play Mode opens `wss://.../ws`, no console errors |
 | Browser UI end-to-end | verified locally |
 | Real Google/Apple provider round trip | not tested — no credentials configured |

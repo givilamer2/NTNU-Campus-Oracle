@@ -24,7 +24,7 @@ Legend: `[x]` done and working · `[ ]` not done or not working
 - [x] API and game are separate Docker images behind Caddy
       (`/api/*` + `/ws*` → API :3001, everything else → game :3000)
 - [x] Split deployment verified in production: run `46485448113`
-- [x] Game-only deploy workflow for replacing only the frontend image
+- [x] Game-only deploy workflow for replacing only the frontend image — run `46486679208`
 - [x] Backup verified against the renamed API container: run `46486266547`
 - [x] Public HTTPS unblocked (VM iptables was rejecting 80/443)
 - [x] Always Free audit job — within limits (2/4 OCPU, 50/200 GB storage)
