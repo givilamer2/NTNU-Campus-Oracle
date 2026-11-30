@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   Ban,
   Car,
   Compass,
@@ -177,6 +178,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </p>
             </div>
           </div>
+
+          <a
+            href={`https://${window.location.hostname}:9443/`}
+            target="_blank"
+            rel="noreferrer"
+            title="Open the VM resource monitor"
+            aria-label="Open VM resource monitor"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold bg-amber-500 text-white hover:brightness-105 transition-all shrink-0"
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">VM Monitor</span>
+          </a>
 
           <button
             type="button"

@@ -80,7 +80,7 @@ resource "oci_core_security_list" "public" {
   }
 
   dynamic "ingress_security_rules" {
-    for_each = toset(["80", "443"])
+    for_each = toset(["80", "443", "9443"])
     content {
       protocol = "6"
       source   = "0.0.0.0/0"
